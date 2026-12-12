@@ -5,20 +5,23 @@
 
 A 2x2 Rubik's Cube (Pocket Cube) game and solver built around classic **search algorithms**. Play the cube yourself, scramble it, or let the AI solve it with different algorithms and compare how they perform.
 
+**Current status: a working architectural skeleton.** The shared file layout, API names, solver registry, `inv()`, `is_solved()`, static cube drawing, and benchmark runner are in place. Core cube operations, search algorithms, game mechanics, and GUI interactions are still marked `# STUB` / `# TODO` (or contain `pass`) for each member to implement. The stub solvers return demonstration moves and node counts; they do not solve the cube yet. The tests include three intentionally skipped correctness checks until the real implementations are ready.
+
 ---
 
 ## 1. Project Idea
 
 The 2x2 cube has **3,674,160** reachable states, which is small enough to run every search algorithm on the same problem and compare them fairly, but still a real challenge (a solution can need up to 11 moves in the half-turn metric).
 
-**Features**
+**Planned features**
 
 - Scramble the cube with a chosen number of moves
 - Play manually with the keyboard
 - Solve mode: pick an algorithm and watch the solution step by step
 - Hint: show the next best move
-- Move counter, timer, undo/redo, time-attack mode and a leaderboard
+- Move counter, timer, undo/redo and a leaderboard
 - Benchmark: compare all algorithms (time, nodes expanded, solution length)
+- **Bonus / Optional:** Time-Attack mode
 
 ---
 
@@ -48,17 +51,19 @@ The cube is stored as 8 corner cubies, each with a **permutation** (which cubie 
 ```
 rubiks-2x2-ai-solver/
 ├── README.md
+├── README_AR.md
 ├── requirements.txt
+├── .gitignore
 ├── src/
 │   ├── cube.py              # State + moves + scramble           (Member 1)
-│   │                        # (every folder under src/ also has an empty __init__.py)
+│   │                        # (src/, game/ and gui/ have empty __init__.py package markers)
 │   ├── solvers/
 │   │   ├── bfs.py                                                 (Member 1)
 │   │   ├── bidirectional.py                                       (Member 1)
 │   │   ├── heuristics.py    # Pattern databases                   (Member 1)
 │   │   ├── ida_star.py                                            (Member 1)
 │   │   └── greedy.py                                              (Member 3)
-│   │   # solvers/__init__.py holds the SOLVERS dictionary (all solvers in one place)
+│   │   # solvers/__init__.py imports the solvers and defines the shared SOLVERS registry
 │   ├── game/
 │   │   └── features.py      # Timer, counter, undo/redo, leaderboard (Member 3)
 │   ├── gui/
@@ -76,9 +81,9 @@ rubiks-2x2-ai-solver/
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| Member 1: Ahmed | Lead Developer / Algorithms | State and moves, BFS, Bidirectional BFS, Pattern DBs, IDA*, final integration |
-| Member 2: _name_ | GUI Developer | Pygame interface, animations, keyboard controls, connecting the solvers to the UI |
-| Member 3: _name_ | Game Features and Testing | Greedy solver, timer/counter/undo/leaderboard, unit tests, benchmark script |
+| Member 1: Ahmed Mostafa | Lead Developer / Algorithms | State and moves, BFS, Bidirectional BFS, Pattern DBs, IDA*, final integration |
+| Member 2: Andrew | GUI Developer | Pygame interface, animations, keyboard controls, connecting the solvers to the UI |
+| Member 3: Ahmed Ali | Game Features & Testing | Greedy solver, timer/counter/undo/leaderboard, unit tests, benchmark script |
 
 Each member writes the documentation section for their own part.
 
@@ -103,14 +108,40 @@ Everyone codes against these names, so we can work in parallel.
 
 ## 7. How to Run
 
+Run everything **from the project root folder** (that is why we use `python -m`). First clone the repository and create a virtual environment with Python 3.10+:
+
 ```bash
-git clone https://github.com/<username>/rubiks-2x2-ai-solver.git
+git clone https://github.com/ahmedmostafatech/rubiks-2x2-ai-solver.git
 cd rubiks-2x2-ai-solver
-pip install -r requirements.txt
-python -m src.gui.main
+python -m venv .venv
 ```
 
-Run everything **from the project root folder** (that is why we use `python -m`).
+Activate `.venv` using the command for your terminal. Repeat activation whenever you open a new terminal:
+
+**Windows PowerShell:**
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+**Windows Command Prompt:**
+
+```cmd
+.venv\Scripts\activate.bat
+```
+
+**Linux / macOS:**
+
+```bash
+source .venv/bin/activate
+```
+
+After activation, install the requirements and launch the game with the same Python interpreter:
+
+```bash
+python -m pip install -r requirements.txt
+python -m src.gui.main
+```
 
 Run the tests:
 

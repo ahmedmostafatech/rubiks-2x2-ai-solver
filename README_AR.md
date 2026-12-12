@@ -35,8 +35,9 @@
 - **تلعب** بنفسك بالكيبورد.
 - **تخلي الذكاء الاصطناعي يحله** بأكتر من algorithm، وتشوف الحل بالـ animation خطوة بخطوة.
 - تعرض **Hint** (أحسن حركة جاية).
-- فيها **عدّاد حركات وتايمر وUndo/Redo ووضع Time-Attack وLeaderboard**.
+- فيها **عدّاد حركات وتايمر وUndo/Redo وLeaderboard**.
 - فيها **Benchmark**: مقارنة بالأرقام بين كل الـ algorithms (الوقت، عدد الـ nodes، طول الحل).
+- **Bonus / Optional (اختياري):** وضع **Time-Attack**.
 
 **ليه 2×2 مش 3×3؟**
 
@@ -176,9 +177,9 @@ rubiks-2x2-ai-solver/
 |---|---|
 | `README.md` | وش المشروع على GitHub (إنجليزي): الفكرة والأدوار وطريقة التشغيل |
 | `README_AR.md` | الشرح ده بالعربي |
-| `requirements.txt` | فيه مكتبة `pygame`. أي حد ياخد المشروع يكتب `pip install -r requirements.txt` وكل حاجة تتنصب |
+| `requirements.txt` | فيه مكتبة `pygame`. بعد ما تنشئ وتفعّل `.venv`، اكتب `python -m pip install -r requirements.txt` عشان المكتبة تتنصب لنفس Python اللي هتشغّل بيه المشروع |
 | `.gitignore` | بيقول لـ Git يتجاهل الملفات اللي مش محتاجها ترفع (زي `__pycache__`) |
-| `__init__.py` (في كذا فولدر) | ملفات فاضية لازم تكون موجودة عشان Python يعتبر الفولدر "package" ويعرف يعمل `import` منه |
+| `__init__.py` (في كذا فولدر) | ملفات فاضية بتحدد الـ packages في `src/` و`game/` و`gui/`. الاستثناء هو `src/solvers/__init__.py`: بيستورد الـ solvers وبيعرّف قاموس `SOLVERS` المشترك |
 
 ### 🧊 `src/cube.py` (الأهم، الكل بيستورد منه)
 
@@ -188,7 +189,7 @@ rubiks-2x2-ai-solver/
 | `_FAKE_SCRAMBLED` | شكل وهمي مخلوط، عشان الواجهة يبقى عندها حاجة غير المحلول ترسمها |
 | `MOVE_NAMES` | أسماء الـ 9 حركات: `U, U2, U', R, R2, R', F, F2, F'` |
 | `MOVES` | جداول الحركات (فاضية دلوقتي، هتتعبى بالحقيقي) |
-| `FAKE_SOLUTION` | حل ثابت وهمي كل الـ solvers بترجعه مؤقتاً |
+| `FAKE_SOLUTION` | تسلسل وهمي أساسي من 4 حركات بترجعه الـ stub solvers. الاستثناء المقصود هو `greedy.py`: بيضيف `["F", "F'"]` فيرجع 6 حركات عشان يوضح طول مسار غير أمثل في مرحلة الـ stub، مش نتيجة بحث حقيقي |
 | `inv(move)` | بتقلب الحركة (`R` ← `R'`). **حقيقية** |
 | `apply(state, move)` | بتنفذ حركة على الكيوب وترجع الشكل الجديد. **وهمية دلوقتي** |
 | `is_solved(state)` | بتسأل "الكيوب محلول؟". **حقيقية** |
@@ -291,7 +292,7 @@ if state == SOLVED:
 4. **الـ Animation**: لما الـ solver يرجع حل، نطبق الحركات واحدة واحدة بتأخير بسيط عشان اللاعب يتابع.
 5. عرض **العدّاد والتايمر وجدول الـ Leaderboard** وبيانات الحل (عدد الحركات، الوقت، الـ nodes).
 6. الشكل العام للتطبيق (التصميم والألوان). ده شغلك، خلّيه حلو.
-7. (Bonus) وضع Time-Attack.
+7. **Bonus / Optional (اختياري):** وضع Time-Attack.
 
 > نصيحة: ابدأ بالواجهة الثابتة، وبعدها الكيبورد، وبعدها الـ animation. الربط بالـ solver الحقيقي بييجي في الآخر.
 
@@ -349,19 +350,46 @@ if state == SOLVED:
 
 ```bash
 # 1) حمّل المشروع
-git clone https://github.com/<username>/rubiks-2x2-ai-solver.git
+git clone https://github.com/ahmedmostafatech/rubiks-2x2-ai-solver.git
 cd rubiks-2x2-ai-solver
 
-# 2) نزّل المكتبات
-pip install -r requirements.txt
+# 2) اعمل بيئة افتراضية بـ Python 3.10 أو أحدث
+python -m venv .venv
+```
 
-# 3) شغّل اللعبة
+**3) فعّل `.venv` بالأمر المناسب للـ terminal بتاعك.** كرر التفعيل كل ما تفتح terminal جديد:
+
+**Windows PowerShell:**
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+**Windows Command Prompt:**
+
+```cmd
+.venv\Scripts\activate.bat
+```
+
+**Linux / macOS:**
+
+```bash
+source .venv/bin/activate
+```
+
+بعد التفعيل، أوامر التثبيت والتشغيل كلها هتستخدم Python بتاع `.venv`:
+
+```bash
+# 4) نزّل المكتبات
+python -m pip install -r requirements.txt
+
+# 5) شغّل اللعبة
 python -m src.gui.main
 
-# 4) شغّل الـ tests
+# 6) شغّل الـ tests
 python -m unittest discover -s tests
 
-# 5) شغّل الـ benchmark
+# 7) شغّل الـ benchmark
 python -m src.benchmark
 ```
 
