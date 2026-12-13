@@ -5,7 +5,7 @@
 
 A 2x2 Rubik's Cube (Pocket Cube) game and solver built around classic **search algorithms**. Play the cube yourself, scramble it, or let the AI solve it with different algorithms and compare how they perform.
 
-**Current status: a working architectural skeleton.** The shared file layout, API names, solver registry, `inv()`, `is_solved()`, static cube drawing, and benchmark runner are in place. Core cube operations, search algorithms, game mechanics, and GUI interactions are still marked `# STUB` / `# TODO` (or contain `pass`) for each member to implement. The stub solvers return demonstration moves and node counts; they do not solve the cube yet. The tests include three intentionally skipped correctness checks until the real implementations are ready.
+**Current status: Member 1 algorithms are implemented.** The cube engine, BFS, Bidirectional BFS, orientation and permutation pattern databases, and IDA* produce real solutions. Cube and Member 1 solver correctness tests are active. Greedy, game features, and interactive GUI controls remain for Members 2 and 3; the all-solver correctness test stays skipped while Greedy is a stub. The benchmark uses the real Member 1 solvers, but its Greedy rows are still demonstration values.
 
 ---
 
@@ -32,17 +32,23 @@ The 2x2 cube has **3,674,160** reachable states, which is small enough to run ev
 | BFS | Uninformed | Yes | Baseline, slow on deep scrambles |
 | Bidirectional BFS | Uninformed | Yes | Searches from the scramble and from the solved state until they meet |
 | IDA* | Informed | Yes | Low memory, uses pattern-database heuristics |
-| Greedy Best-First | Informed | No | Fast but may give long solutions or fail |
+| Greedy Best-First | Informed | No | Planned comparison algorithm; current implementation is a stub |
 
 **Heuristic (IDA\*)**: `h(s) = max(h_orientation, h_permutation)`. Each part solves a relaxed version of the problem, so it never overestimates the real cost (admissible), and the max of admissible heuristics is also admissible.
 
-**Greedy heuristic**: number of corner cubies that are not in their correct place.
+**Planned Greedy heuristic**: number of corner cubies that are not in their correct place. Greedy ranks by `h` alone and does not guarantee a shortest path.
+
+All three implemented solvers optimize the **half-turn metric (HTM)**: `R`, `R2`, and `R'` each cost one move. Their same-face pruning is safe because two consecutive turns of one face combine into at most one HTM move. The two pattern databases contain `3**6 = 729` and `7! = 5040` distances; they are built lazily on the first heuristic call and cached.
 
 ---
 
 ## 3. State Representation
 
-The cube is stored as 8 corner cubies, each with a **permutation** (which cubie is in which slot) and an **orientation** (0, 1 or 2). One cubie is kept fixed so only three faces (U, R, F) are needed. Moves: `U, U2, U', R, R2, R', F, F2, F'` (9 moves).
+The cube is stored as `(cp, co)`, two immutable 8-tuples holding the corner **permutation** (which cubie is in which slot) and **orientation** (0, 1 or 2). Slots are `URF, UFL, ULB, UBR, DFR, DLF, DBL, DRB`; **DBL at index 6 stays fixed**. Only three faces (U, R, F) are needed. Moves: `U, U2, U', R, R2, R', F, F2, F'` (9 moves).
+
+`scramble(n)` starts at `SOLVED` and avoids consecutive moves on the same face; `scramble(0)` returns `(SOLVED, [])`. The scramble length is not necessarily the shortest solution depth.
+
+Fixing DBL removes whole-cube rotational duplicates. Seven corners can be permuted in `7!` ways, and six twists are independent because the seventh is determined by the twist sum modulo three: `7! × 3**6 = 3,674,160` states.
 
 ---
 
@@ -75,6 +81,8 @@ rubiks-2x2-ai-solver/
 └── docs/                    # Screenshots, charts, final PDF
 ```
 
+Study material: [Member 1 Algorithms Study Guide — Chapters 1–4](docs/Member1_Algorithms_Study_Guide.pdf), including the final comparison, report draft, and oral exam answers. [Member 1 report section](docs/Member1_Algorithms_Report.md) is ready to adapt into the final project report. The earlier [Team Project Guide](docs/Project_Overview_And_Team_Guide.pdf) records the original skeleton stage; this README describes the current implementation status.
+
 ---
 
 ## 5. Team and Roles
@@ -103,6 +111,8 @@ Everyone codes against these names, so we can work in parallel.
 | `scramble(n)` | Returns `(state, list_of_moves)` |
 | Solver call | `solve(state)` returns `(moves_list, nodes_expanded)` |
 | Facelets (GUI) | A function that converts a state to 24 sticker colors for drawing |
+
+`src.solvers.SOLVERS` maps display names to these solver functions. Andrew's GUI can use it for the algorithm selector, and Ahmed Ali's benchmark already iterates over it. Member 1 implementations therefore integrate through the shared registry without edits to their files.
 
 ---
 
@@ -167,17 +177,15 @@ python -m src.benchmark
 
 ## 9. Input / Output Samples
 
-_To be filled after the solvers are ready._
-
-| Scramble | Algorithm | Solution | Length | Nodes | Time |
-|---|---|---|---|---|---|
-| ... | BFS | ... | ... | ... | ... |
+For the one-move scramble `R`, each implemented optimal solver returns `["R'"]` with solution length 1. Node counts and elapsed time depend on the algorithm's traversal and runtime; see Chapter 4 of the study guide for measured comparisons.
 
 ---
 
 ## 10. Testing Results
 
-_To be filled by Member 3 after running the benchmark._
+The automated suite checks move inverses and invariants, independent 3D sticker rotations, scramble replay, solver contracts, shallow optimal distances, pattern-database coverage and admissibility, and IDA* agreement with Bidirectional BFS. The all-solver solution check is deliberately skipped until Member 3 implements Greedy. Run the command above for the current pass/skip counts.
+
+For performance comparisons, use the same input states and replay every returned path. A scramble's requested move count is not its optimal distance. BFS counts nodes when popped (including the goal), Bidirectional BFS counts frontier nodes expanded from either side, and IDA* counts recursive visits including threshold cutoffs and repeated iterations. These counts measure different operations. Separate the first IDA* call's pattern-database construction from warm search time, and do not treat the current Greedy stub's time or node count as a real search measurement.
 
 ---
 
