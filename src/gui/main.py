@@ -1,13 +1,15 @@
-"""Member 2's Pygame cube studio: a 2D net and keyboard play.
+"""Member 2's Pygame cube studio: 2D-net and isometric cube play.
 
 U/R/F turn clockwise, Shift reverses a turn, and 1/2/3 (or Alt+U/R/F)
 make half turns. Ctrl+Z/Ctrl+Y undo/redo; Space scrambles; Esc resets.
-Choose a solver, request a hint, or play a solution without blocking the UI.
+V switches views, Q exits, and Enter solves with the selected algorithm.
+Request a hint or play a solution without blocking the UI.
 
 Run from the project root: python -m src.gui.main
 """
 
 from concurrent.futures import Future
+import ctypes
 import csv
 from dataclasses import dataclass, field
 from math import isfinite
@@ -27,7 +29,7 @@ from src.cube import (
 from src.solvers import SOLVERS
 
 
-WINDOW_SIZE = (1200, 960)
+WINDOW_SIZE = (1120, 700)
 BACKGROUND = (243, 245, 249)
 STICKER_SIZE = 52
 GAP = 6
@@ -66,20 +68,56 @@ _MUTED = (111, 123, 144)
 _ACCENT = (91, 91, 218)
 _LINE = (229, 233, 241)
 _SUCCESS = (29, 136, 101)
-_FACE_SIZE = 2 * STICKER_SIZE + GAP
-_FACE_PITCH = _FACE_SIZE + 28
+_ANCHOR = (211, 159, 53)
+_STUB_GREEDY_SOLVER = SOLVERS.get("Greedy")
 _SCRAMBLE_LENGTH = 8
 _STEP_INTERVAL_MS = 450
 _ATTACK_DURATION_MS = 60_000
 _LEADERBOARD_PATH = Path(__file__).resolve().parents[2] / "data" / "leaderboard.txt"
 
-_ARENA = pygame.Rect(32, 116, 744, 568)
-_CONTROLS = pygame.Rect(800, 116, 368, 354)
-_TELEMETRY = pygame.Rect(800, 488, 368, 190)
-_SHORTCUTS = pygame.Rect(32, 820, 744, 112)
-_LEADERBOARD = pygame.Rect(800, 696, 368, 236)
-_JOURNAL = pygame.Rect(32, 704, 744, 98)
-_CUBE_ORIGIN = (141, 228)
+_ARENA = pygame.Rect(28, 96, 700, 408)
+_CONTROLS = pygame.Rect(744, 96, 348, 302)
+_TELEMETRY = pygame.Rect(744, 408, 348, 132)
+_SHORTCUTS = pygame.Rect(28, 604, 700, 70)
+_LEADERBOARD = pygame.Rect(744, 550, 348, 124)
+_JOURNAL = pygame.Rect(28, 514, 700, 80)
+_CUBE_ORIGIN = (203, 199)
+
+
+def _solver_names():
+    """List supported selectors first and omit the shipped demo solver."""
+    preferred = ("IDA*", "BFS", "Bidirectional BFS")
+    names = [name for name in preferred if name in SOLVERS]
+    names.extend(name for name in SOLVERS
+                 if name not in preferred and
+                 not (name == "Greedy" and SOLVERS[name] is _STUB_GREEDY_SOLVER))
+    return names
+
+
+def _viewport_size(display_info, logical_size=WINDOW_SIZE, max_fraction=0.88):
+    """Fit the logical canvas inside 88% of the detected desktop dimensions."""
+    desktop_width = max(1, int(getattr(display_info, "current_w", 0) or logical_size[0]))
+    desktop_height = max(1, int(getattr(display_info, "current_h", 0) or logical_size[1]))
+    scale = min(1.0, max_fraction * desktop_width / logical_size[0],
+                max_fraction * desktop_height / logical_size[1])
+    return max(1, round(logical_size[0] * scale)), max(1, round(logical_size[1] * scale))
+
+
+def _map_display_point(position, viewport_size, logical_size=WINDOW_SIZE):
+    """Map physical window coordinates back onto the fixed logical canvas."""
+    return (round(position[0] * logical_size[0] / viewport_size[0]),
+            round(position[1] * logical_size[1] / viewport_size[1]))
+
+
+def _enable_windows_dpi_awareness():
+    """Request per-monitor Windows DPI scaling before SDL creates its window."""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 
 @dataclass
@@ -301,7 +339,8 @@ def _start_search(solver_name, state):
 
 
 def _default_solver():
-    return "IDA*" if "IDA*" in SOLVERS else next(iter(SOLVERS), "")
+    names = _solver_names()
+    return names[0] if names else ""
 
 
 @dataclass
@@ -333,6 +372,9 @@ class _GuiSession:
     assisted: bool = False
     round_finished: bool = False
     now_tick: int = 0
+    view_mode: str = "2D Net"
+    anchor_hint_pinned: bool = False
+    exit_requested: bool = False
     _job: _SearchJob | None = field(default=None, repr=False)
 
     def __post_init__(self):
@@ -423,7 +465,7 @@ class _GuiSession:
         self.playing = self.paused = False
 
     def action_enabled(self, action):
-        if action in ("reset", "mode"):
+        if action in ("reset", "mode", "view", "anchor", "exit"):
             return True
         if action == "stop":
             return self.busy
@@ -445,6 +487,15 @@ class _GuiSession:
 
     def perform_action(self, action, now=None):
         """Shared mouse/keyboard dispatch; disabled actions have no effect."""
+        if action == "exit":
+            self.exit_requested = True
+            return
+        if action == "view":
+            self.view_mode = "3D Isometric" if self.view_mode == "2D Net" else "2D Net"
+            return
+        if action == "anchor":
+            self.anchor_hint_pinned = not self.anchor_hint_pinned
+            return
         if now is None:
             now = pygame.time.get_ticks()
         self._check_deadline(now)
@@ -476,7 +527,7 @@ class _GuiSession:
                             "Scrambled. Timer starts on your first manual action.")
             self.refresh_leaderboard()
         elif action == "solver":
-            names = list(SOLVERS.keys())
+            names = _solver_names()
             if names:
                 index = names.index(self.active_solver) if self.active_solver in names else -1
                 self.active_solver = names[(index + 1) % len(names)]
@@ -530,7 +581,8 @@ class _GuiSession:
             return
         actions = {pygame.K_SPACE: "scramble", pygame.K_ESCAPE: "reset",
                    pygame.K_RETURN: "solve", pygame.K_KP_ENTER: "solve",
-                   pygame.K_h: "hint", pygame.K_p: "pause", pygame.K_t: "mode"}
+                   pygame.K_h: "hint", pygame.K_p: "pause", pygame.K_t: "mode",
+                   pygame.K_v: "view", pygame.K_q: "exit"}
         if event.key in actions:
             self.perform_action(actions[event.key], now)
             return
@@ -588,17 +640,20 @@ class _GuiSession:
 # The same rectangles drive both rendering and click hit-testing.
 def _button_rects():
     return {
-        "solver": pygame.Rect(824, 182, 320, 38),
-        "scramble": pygame.Rect(824, 234, 154, 40),
-        "solve": pygame.Rect(990, 234, 154, 40),
-        "hint": pygame.Rect(824, 284, 154, 36),
-        "reset": pygame.Rect(990, 284, 154, 36),
-        "undo": pygame.Rect(824, 330, 154, 34),
-        "redo": pygame.Rect(990, 330, 154, 34),
-        "pause": pygame.Rect(824, 378, 103, 32),
-        "stop": pygame.Rect(935, 378, 98, 32),
-        "speed": pygame.Rect(1041, 378, 103, 32),
-        "mode": pygame.Rect(824, 424, 320, 30),
+        "exit": pygame.Rect(1010, 20, 82, 36),
+        "view": pygame.Rect(414, 108, 204, 34),
+        "anchor": pygame.Rect(48, 464, 194, 24),
+        "solver": pygame.Rect(764, 153, 308, 32),
+        "scramble": pygame.Rect(764, 195, 148, 38),
+        "solve": pygame.Rect(924, 195, 148, 38),
+        "hint": pygame.Rect(764, 240, 148, 34),
+        "reset": pygame.Rect(924, 240, 148, 34),
+        "undo": pygame.Rect(764, 280, 148, 31),
+        "redo": pygame.Rect(924, 280, 148, 31),
+        "pause": pygame.Rect(764, 318, 96, 28),
+        "stop": pygame.Rect(868, 318, 96, 28),
+        "speed": pygame.Rect(972, 318, 100, 28),
+        "mode": pygame.Rect(764, 356, 308, 28),
     }
 
 
@@ -649,26 +704,30 @@ def _keycap(screen, label, position, width=None):
     return rect
 
 
-def draw_cube(screen, state, origin=(120, 80)):
+def draw_cube(screen, state, origin=(120, 80), sticker_size=STICKER_SIZE,
+              mark_anchor=True):
     """Draw the state's 24 stickers as a labeled U / L-F-R-B / D net.
 
     origin remains the top-left of the sticker grid. Face gutters make room
     for labels while FACE_POSITION retains its public net coordinates.
     """
     facelets = get_facelets(state)
+    face_size = 2 * sticker_size + GAP
+    face_pitch = face_size + 26
+    anchor_stickers = {("D", 2), ("B", 3), ("L", 2)}
     for face_index, face in enumerate(FACE_ORDER):
         col0, row0 = FACE_POSITION[face]
-        x = origin[0] + (col0 // 2) * _FACE_PITCH
-        y = origin[1] + (row0 // 2) * _FACE_PITCH
-        _text(screen, f"{face}  /  {_FACE_NAMES[face]}", (x + 1, y - 23),
+        x = origin[0] + (col0 // 2) * face_pitch
+        y = origin[1] + (row0 // 2) * face_pitch
+        _text(screen, f"{face}  /  {_FACE_NAMES[face]}", (x + 1, y - 18),
               size=11, color=_MUTED, bold=True)
-        base = pygame.Rect(x - 5, y - 5, _FACE_SIZE + 10, _FACE_SIZE + 10)
+        base = pygame.Rect(x - 5, y - 5, face_size + 10, face_size + 10)
         pygame.draw.rect(screen, (222, 227, 237), base.move(0, 3), border_radius=13)
         pygame.draw.rect(screen, (236, 239, 245), base, border_radius=13)
         for pos in range(4):
-            tile = pygame.Rect(x + (pos % 2) * (STICKER_SIZE + GAP),
-                               y + (pos // 2) * (STICKER_SIZE + GAP),
-                               STICKER_SIZE, STICKER_SIZE)
+            tile = pygame.Rect(x + (pos % 2) * (sticker_size + GAP),
+                               y + (pos // 2) * (sticker_size + GAP),
+                               sticker_size, sticker_size)
             color = COLORS[facelets[face_index * 4 + pos]]
             pygame.draw.rect(screen, (212, 219, 231), tile.move(0, 2),
                              border_radius=9)
@@ -676,49 +735,172 @@ def draw_cube(screen, state, origin=(120, 80)):
             border = ((207, 216, 230) if color == COLORS["W"] else
                       tuple(int(channel * 0.88) for channel in color))
             pygame.draw.rect(screen, border, tile, width=1, border_radius=9)
+            if mark_anchor and (face, pos) in anchor_stickers:
+                marker = (tile.right - 8, tile.y + 8)
+                pygame.draw.circle(screen, (255, 255, 255), marker, 6)
+                pygame.draw.circle(screen, _ANCHOR, marker, 4)
+                pygame.draw.circle(screen, (96, 72, 28), marker, 4, width=1)
 
 
-def _draw_header(screen):
+def _draw_iso_face(screen, facelets, face, origin, axis_u, axis_v):
+    """Draw one 2x2 face as four inset, perspective-correct parallelograms."""
+    def point(u, v):
+        return (round(origin[0] + axis_u[0] * u + axis_v[0] * v),
+                round(origin[1] + axis_u[1] * u + axis_v[1] * v))
+
+    corners = [point(0, 0), point(2, 0), point(2, 2), point(0, 2)]
+    pygame.draw.polygon(screen, (23, 29, 41), corners)
+    face_index = FACE_ORDER.index(face)
+    for row in range(2):
+        for col in range(2):
+            margin = 0.075
+            sticker = [point(col + margin, row + margin),
+                       point(col + 1 - margin, row + margin),
+                       point(col + 1 - margin, row + 1 - margin),
+                       point(col + margin, row + 1 - margin)]
+            color = COLORS[facelets[face_index * 4 + row * 2 + col]]
+            pygame.draw.polygon(screen, color, sticker)
+            pygame.draw.polygon(screen, (14, 20, 31), sticker, width=2)
+            pygame.draw.line(screen, tuple(min(255, channel + 28) for channel in color),
+                             sticker[0], sticker[1], width=1)
+    pygame.draw.polygon(screen, (14, 20, 31), corners, width=3)
+
+
+def _draw_mini_reference(screen, facelets, face, center_x, top):
+    """Show a compact, readable 2x2 reference for an occluded cube face."""
+    label = f"{face} / {_FACE_NAMES[face].title()}"
+    rendered = _font(10, True).render(label, True, _MUTED)
+    screen.blit(rendered, rendered.get_rect(midtop=(center_x, top)))
+    face_index = FACE_ORDER.index(face)
+    tile_size, gap = 12, 2
+    start_x = center_x - (2 * tile_size + gap) // 2
+    start_y = top + 14
+    anchor_pos = {"D": 2, "B": 3, "L": 2}.get(face)
+    for pos in range(4):
+        tile = pygame.Rect(start_x + (pos % 2) * (tile_size + gap),
+                           start_y + (pos // 2) * (tile_size + gap),
+                           tile_size, tile_size)
+        color = COLORS[facelets[face_index * 4 + pos]]
+        pygame.draw.rect(screen, color, tile, border_radius=3)
+        pygame.draw.rect(screen, (64, 72, 86), tile, width=1, border_radius=3)
+        if pos == anchor_pos:
+            marker = (tile.right - 3, tile.y + 3)
+            pygame.draw.circle(screen, (255, 255, 255), marker, 3)
+            pygame.draw.circle(screen, _ANCHOR, marker, 2)
+
+
+def _draw_isometric_cube(screen, state):
+    """Project the U, F, and R faces and retain L, B, and D references."""
+    facelets = get_facelets(state)
+    back_top = (378, 210)
+    axis_u = (47, 22)
+    axis_v = (-47, 22)
+    down = (0, 45)
+    _draw_iso_face(screen, facelets, "U", back_top, axis_u, axis_v)
+    front_top = (back_top[0] + 2 * axis_v[0], back_top[1] + 2 * axis_v[1])
+    _draw_iso_face(screen, facelets, "F", front_top, axis_u, down)
+    right_front_top = (back_top[0] + 2 * axis_u[0] + 2 * axis_v[0],
+                       back_top[1] + 2 * axis_u[1] + 2 * axis_v[1])
+    _draw_iso_face(screen, facelets, "R", right_front_top,
+                   (-axis_v[0], -axis_v[1]), down)
+    for label, center in (("U / Up", (378, 188)),
+                          ("F / Front", (331, 389)),
+                          ("R / Right", (425, 389))):
+        label_width = _font(10, True).size(label)[0]
+        _text(screen, label, (center[0] - label_width // 2, center[1]),
+              size=10, color=_MUTED, bold=True)
+    for face, center_x in zip(("L", "B", "D"), (262, 378, 494)):
+        _draw_mini_reference(screen, facelets, face, center_x, 407)
+
+
+def _draw_header(screen, mouse_position):
     for row in range(2):
         for col in range(2):
             color = _ACCENT if row == col else (160, 162, 238)
-            pygame.draw.rect(screen, color, (34 + col * 18, 37 + row * 18, 14, 14),
-                             border_radius=4)
-    _text(screen, "Pocket Cube", (86, 25), size=31, bold=True)
-    _text(screen, "2 x 2  /  CUBE STUDIO", (88, 70), size=11,
+            pygame.draw.rect(screen, color, (32 + col * 15, 21 + row * 15, 12, 12),
+                             border_radius=3)
+    _text(screen, "Pocket Cube", (72, 12), size=27, bold=True)
+    _text(screen, "2 x 2  /  CUBE STUDIO", (74, 48), size=10,
           color=_MUTED, bold=True)
-    _pill(screen, "PLAY + SOLVE", (1021, 40), (233, 233, 252), _ACCENT)
+    rect = _button_rects()["exit"]
+    _draw_button(screen, "Exit", "Q", rect, True, rect.collidepoint(mouse_position))
+    pygame.draw.line(screen, _LINE, (28, 80), (1092, 80), width=1)
 
 
-def _draw_arena(screen, session):
+def _draw_view_toggle(screen, session, mouse_position):
+    rect = _button_rects()["view"]
+    hovered = rect.collidepoint(mouse_position)
+    background = (235, 234, 254) if hovered else (249, 250, 253)
+    pygame.draw.rect(screen, background, rect, border_radius=16)
+    pygame.draw.rect(screen, (195, 191, 241), rect, width=1, border_radius=16)
+    label = "View: 2D Net | 3D Cube"
+    _text(screen, _fit_text(label, 11, rect.width - 45, True),
+          (rect.x + 10, rect.centery - 8), size=11, color=_ACCENT, bold=True)
+    _keycap(screen, "V", (rect.right - 34, rect.y + 4), width=25)
+
+
+def _draw_anchor_badge(screen, mouse_position, session):
+    rect = _button_rects()["anchor"]
+    hovered = rect.collidepoint(mouse_position)
+    background = (255, 247, 224) if hovered or session.anchor_hint_pinned else (249, 250, 253)
+    pygame.draw.rect(screen, background, rect, border_radius=9)
+    pygame.draw.rect(screen, (226, 196, 123), rect, width=1, border_radius=9)
+    pygame.draw.circle(screen, _ANCHOR, (rect.x + 13, rect.centery), 5)
+    pygame.draw.circle(screen, (255, 255, 255), (rect.x + 13, rect.centery), 2)
+    _text(screen, "Anchor: DBL (Fixed)", (rect.x + 24, rect.y + 4),
+          size=12, color=_INK, bold=True)
+    _pill(screen, "i", (rect.right - 28, rect.y - 2), (239, 233, 210), _INK, size=10)
+    return hovered or session.anchor_hint_pinned
+
+
+_ANCHOR_EXPLANATION = (
+    "Fixed Anchor Cubie (DBL): Locked to prevent 24x cube rotations — "
+    "only U, R, F moves are used"
+)
+
+
+def _draw_arena(screen, session, mouse_position):
     _card(screen, _ARENA)
-    _text(screen, "Cube arena", (56, 137), size=20, bold=True)
-    _text(screen, "Six faces. Every turn in view.", (56, 168), size=13, color=_MUTED)
+    _text(screen, "Cube arena", (48, 105), size=19, bold=True)
+    _text(screen, "Six faces. Every turn in view.", (49, 135), size=12, color=_MUTED)
+    _draw_view_toggle(screen, session, mouse_position)
     if session.time_attack:
         remaining = session.attack_remaining_ms(session.now_tick) / 1000
-        _pill(screen, f"TIME ATTACK  /  {remaining:04.1f}s", (414, 139),
-              (255, 241, 229) if remaining <= 10 else (238, 238, 253), _ACCENT)
+        _pill(screen, f"TIME ATTACK / {remaining:04.1f}s", (252, 111),
+              (255, 241, 229) if remaining <= 10 else (238, 238, 253), _ACCENT,
+              size=10)
     solved = is_solved(session.state)
     status = ("SEARCHING" if session.searching else "PAUSED" if session.paused else
               "PLAYING" if session.playing else "SOLVED!" if solved else "IN PLAY")
-    _pill(screen, status, (632, 139),
+    _pill(screen, status, (628, 108),
           (231, 246, 239) if solved else (238, 238, 253),
-          _SUCCESS if solved else _ACCENT)
-    # A light grid anchors the net without competing with its colors.
-    for x in range(82, 746, 24):
-        for y in range(212, 638, 24):
-            pygame.draw.circle(screen, (240, 243, 248), (x, y), 1)
-    draw_cube(screen, session.state, _CUBE_ORIGIN)
-    pygame.draw.line(screen, _LINE, (56, 638), (752, 638))
-    if session.hint_move or session.error or session.attack_status in ("won", "timeout"):
-        banner = pygame.Rect(48, 644, 712, 31)
-        pygame.draw.rect(screen, (255, 241, 237) if session.error or session.attack_status == "timeout"
-                         else (231, 246, 239) if session.attack_status == "won" else (237, 235, 255),
-                         banner, border_radius=8)
+          _SUCCESS if solved else _ACCENT, size=10)
+    if solved:
+        banner = pygame.Rect(48, 153, 660, 26)
+        pygame.draw.rect(screen, (231, 246, 239), banner, border_radius=8)
+        pygame.draw.rect(screen, (197, 229, 211), banner, width=1, border_radius=8)
+        _text(screen,
+              "Cube is solved — press Scramble (Space) first, then click Solve (Enter) for AI solution",
+              (56, 157), size=12, color=_SUCCESS, bold=True)
+    if session.view_mode == "2D Net":
+        for x in range(82, 676, 24):
+            for y in range(200, 456, 24):
+                pygame.draw.circle(screen, (240, 243, 248), (x, y), 1)
+        draw_cube(screen, session.state, _CUBE_ORIGIN, sticker_size=32)
+    else:
+        _draw_isometric_cube(screen, session.state)
+    pygame.draw.line(screen, _LINE, (48, 459), (708, 459))
+    hint_visible = _draw_anchor_badge(screen, mouse_position, session)
     pygame.draw.circle(screen, (196, 83, 70) if session.error else
-                       _SUCCESS if solved else _ACCENT, (62, 659), 4)
-    _text(screen, _fit_text(session.message, 13, 666), (76, 647), size=13,
+                       _SUCCESS if solved else _ACCENT, (256, 476), 4)
+    footer = (session.message if not hint_visible else "")
+    _text(screen, _fit_text(footer, 11, 435), (268, 469), size=11,
           color=_ACCENT if session.hint_move else _MUTED)
+    if hint_visible:
+        banner = pygame.Rect(48, 486, 660, 17)
+        pygame.draw.rect(screen, (255, 249, 231), banner, border_radius=6)
+        _text(screen, _fit_text(_ANCHOR_EXPLANATION, 10, 644), (54, 488),
+              size=10, color=(112, 84, 31), bold=True)
 
 
 def _fit_text(text, size, max_width, bold=False):
@@ -731,12 +913,16 @@ def _fit_text(text, size, max_width, bold=False):
     return text + "…"
 
 
-def _draw_button(screen, label, shortcut, rect, enabled, hovered, primary=False):
+def _draw_button(screen, label, shortcut, rect, enabled, hovered, primary=False,
+                 suggested=False):
     if not enabled:
         background, color, border = (245, 246, 249), (166, 174, 190), (237, 239, 244)
     elif primary:
         background = (77, 77, 199) if hovered else _ACCENT
         color, border = (255, 255, 255), background
+    elif suggested:
+        background = (255, 247, 224) if hovered else (255, 250, 236)
+        color, border = _INK, _ANCHOR
     else:
         background = (235, 234, 254) if hovered else (249, 250, 253)
         color, border = _INK, (217, 217, 244) if hovered else _LINE
@@ -751,15 +937,16 @@ def _draw_button(screen, label, shortcut, rect, enabled, hovered, primary=False)
 
 def _draw_controls(screen, session, mouse_position):
     _card(screen, _CONTROLS)
-    _text(screen, "Session controls", (824, 134), size=18, bold=True)
-    _text(screen, "ALGORITHM  /  CLICK TO CYCLE", (824, 163), size=10,
+    _text(screen, "Session controls", (764, 108), size=17, bold=True)
+    _text(screen, "ALGORITHM  /  CLICK TO CYCLE", (764, 137), size=9,
           color=_MUTED, bold=True)
     rects = _button_rects()
     enabled = session.action_enabled("solver")
     selected = session.active_solver or "No solvers available"
-    _draw_button(screen, _fit_text(selected, 13, 267, True), ">",
+    _draw_button(screen, _fit_text(selected, 12, 267, True), ">",
                  rects["solver"], enabled,
                  enabled and rects["solver"].collidepoint(mouse_position))
+    solved = is_solved(session.state)
     labels = {"scramble": ("Scramble", "Space"), "solve": ("Solve", "Enter"),
               "hint": ("Hint", "H"), "reset": ("Reset", "Esc"),
               "undo": ("Undo", "Ctrl+Z"), "redo": ("Redo", "Ctrl+Y"),
@@ -770,73 +957,72 @@ def _draw_controls(screen, session, mouse_position):
         enabled = session.action_enabled(action)
         _draw_button(screen, label, shortcut, rects[action], enabled,
                      enabled and rects[action].collidepoint(mouse_position),
-                     primary=action == "solve")
+                     primary=action == "solve" and not solved,
+                     suggested=action == "scramble" and solved)
 
 
 def _draw_telemetry(screen, session):
     _card(screen, _TELEMETRY)
-    _text(screen, "Player telemetry", (824, 505), size=18, bold=True)
-    _text(screen, "PLAYER MOVES", (824, 535), size=10, color=_MUTED, bold=True)
-    _text(screen, "PLAY TIME", (1000, 535), size=10, color=_MUTED, bold=True)
+    _text(screen, "Player telemetry", (764, 419), size=16, bold=True)
+    _text(screen, "PLAYER MOVES", (764, 444), size=9, color=_MUTED, bold=True)
+    _text(screen, "PLAY TIME", (929, 444), size=9, color=_MUTED, bold=True)
     _text(screen, _fit_text(str(session.player_move_count).zfill(2), 26, 150, True),
-          (823, 547), size=26, color=_ACCENT, bold=True)
-    _text(screen, _fit_text(_format_play_time(session.timer.elapsed_ms(session.now_tick)), 24, 145, True),
-          (1000, 549), size=24, bold=True)
+          (764, 453), size=22, color=_ACCENT, bold=True)
+    _text(screen, _fit_text(_format_play_time(session.timer.elapsed_ms(session.now_tick)), 20, 145, True),
+          (929, 455), size=20, bold=True)
     timer_note = ("Manual only / 60s from scramble" if session.time_attack else
                   "AI-assisted / unranked" if session.assisted else "Manual rounds / AI time excluded")
-    _text(screen, timer_note, (824, 588), size=10, color=_MUTED)
-    pygame.draw.line(screen, _LINE, (824, 611), (1144, 611))
+    _text(screen, _fit_text(timer_note, 9, 320), (764, 482), size=9, color=_MUTED)
+    pygame.draw.line(screen, _LINE, (764, 499), (1072, 499))
     result = session.result
     solver_label = ("Previous search finishing; play is available."
                     if session._job is not None and session._job.discarded else
                     f"{'Hint' if session.hint_move else 'Solution'} / {result.solver}"
                     if result else "Finding a solution..." if session.searching else
                     "Solver statistics appear after a search.")
-    _text(screen, _fit_text(solver_label, 11, 320), (824, 619), size=11, color=_MUTED)
+    _text(screen, _fit_text(solver_label, 10, 308), (764, 503), size=10, color=_MUTED)
     time_label = f"{result.elapsed_ms:,.1f} ms" if result else "— ms"
     nodes_label = f"{result.nodes:,} nodes" if result else "— nodes"
-    _text(screen, _fit_text(time_label, 13, 155, True), (824, 643),
-          size=13, color=_ACCENT, bold=True)
-    _text(screen, _fit_text(nodes_label, 13, 147, True), (997, 643),
-          size=13, color=_INK, bold=True)
+    _text(screen, _fit_text(time_label, 11, 145, True), (764, 518),
+          size=11, color=_ACCENT, bold=True)
+    _text(screen, _fit_text(nodes_label, 11, 145, True), (927, 518),
+          size=11, color=_INK, bold=True)
 
 
 def _draw_shortcuts(screen):
     _card(screen, _SHORTCUTS)
-    _text(screen, "Keyboard guide", (56, 836), size=16, bold=True)
+    _text(screen, "Keyboard guide", (48, 611), size=14, bold=True)
     for i, face in enumerate(("U", "R", "F")):
-        x = 56 + i * 116
-        _keycap(screen, face, (x, 865), width=26)
-        _text(screen, "/", (x + 30, 869), size=11, color=_MUTED)
-        _keycap(screen, "Shift+" + face, (x + 40, 865), width=64)
-    _text(screen, "1 / 2 / 3 = U2 / R2 / F2", (452, 842), size=13, bold=True)
-    _text(screen, "Alt + face also makes half turns.", (452, 867), size=12, color=_MUTED)
-    _text(screen, "Plain = clockwise / Shift = inverse", (56, 901), size=11, color=_MUTED)
-    _text(screen, "T switches mode / P pauses / Esc resets", (452, 901), size=11, color=_MUTED)
+        x = 48 + i * 116
+        _keycap(screen, face, (x, 635), width=26)
+        _text(screen, "/", (x + 29, 640), size=10, color=_MUTED)
+        _keycap(screen, "Shift+" + face, (x + 38, 635), width=64)
+    _text(screen, "1/2/3 = half-turns  ·  V = view  ·  Q = Exit",
+          (396, 638), size=11, bold=True)
+    _text(screen, "Alt + face = half-turn  ·  Ctrl+Z/Y = Undo/Redo  ·  T Mode  ·  P Pause  ·  Esc Reset",
+          (48, 658), size=10, color=_MUTED)
 
 
 def _draw_leaderboard(screen, session):
     _card(screen, _LEADERBOARD)
-    _text(screen, "Top 5 / Manual solves", (824, 713), size=17, bold=True)
-    _text(screen, "Local records / Normal + Time-Attack", (824, 740), size=10, color=_MUTED)
+    _text(screen, "Top 5 / Manual solves", (764, 558), size=15, bold=True)
+    _text(screen, "Local records / Normal + Time-Attack", (764, 579), size=9, color=_MUTED)
     if not session.leaderboard_rows:
-        _text(screen, "No records yet — solve manually to rank!", (824, 793),
-              size=12, color=_MUTED)
+        _text(screen, "No records yet — solve manually to rank!", (764, 608),
+              size=11, color=_MUTED)
     for index, (name, seconds) in enumerate(session.leaderboard_rows[:5], 1):
-        y = 768 + (index - 1) * 26
-        _text(screen, str(index).zfill(2), (824, y), size=12, color=_ACCENT, bold=True)
-        _text(screen, _fit_text(name, 13, 165), (858, y), size=13)
-        _text(screen, _fit_text(_format_play_time(seconds * 1000), 13, 100),
-              (1043, y), size=13, color=_MUTED)
-    note = session.leaderboard_notice or "Player / AI-assisted rounds are not ranked."
-    _text(screen, _fit_text(note, 10, 320), (824, 908), size=10, color=_MUTED)
+        y = 594 + (index - 1) * 14
+        _text(screen, str(index).zfill(2), (764, y), size=11, color=_ACCENT, bold=True)
+        _text(screen, _fit_text(name, 11, 165), (796, y), size=11)
+        _text(screen, _fit_text(_format_play_time(seconds * 1000), 11, 100),
+              (963, y), size=11, color=_MUTED)
 
 
 def _draw_journal(screen, session):
     _card(screen, _JOURNAL)
     has_solution = bool(session.solution_moves)
     _text(screen, "Solution sequence" if has_solution else "Move journal",
-          (56, 719), size=15, bold=True)
+          (48, 521), size=14, bold=True)
     if has_solution:
         total, index = len(session.solution_moves), session.solution_index
         if index:
@@ -846,38 +1032,38 @@ def _draw_journal(screen, session):
         summary += "  / Paused" if session.paused else ""
         if not session.playing and index < total:
             summary += "  / Stopped"
-        _text(screen, _fit_text(summary, 11, 214, True), (538, 721),
-              size=11, color=_ACCENT, bold=True)
+        _text(screen, _fit_text(summary, 10, 214, True), (500, 523),
+              size=10, color=_ACCENT, bold=True)
         # Window long paths around the current move; nothing overflows the card.
         current = max(0, index - 1)
         start = max(0, current - 5)
         visible = session.solution_moves[start:start + 12]
-        x = 56
+        x = 48
         for i, move in enumerate(visible, start):
             active = i == current
             completed = i < index
             background = _ACCENT if active else (231, 246, 239) if completed else (245, 247, 251)
             color = (255, 255, 255) if active else _SUCCESS if completed else _MUTED
-            _pill(screen, move, (x, 754), background, color)
+            _pill(screen, move, (x, 551), background, color, size=10)
             x += 48
         if start + len(visible) < total:
-            _text(screen, "…", (x, 754), size=18, color=_MUTED)
+            _text(screen, "…", (x, 551), size=18, color=_MUTED)
         return
     summary = (f"Undo {len(session.history.done):02d}  /  "
                f"Redo {len(session.history.undone):02d}")
-    _text(screen, _fit_text(summary, 11, 145), (608, 721), size=11, color=_MUTED)
+    _text(screen, _fit_text(summary, 10, 145), (583, 523), size=10, color=_MUTED)
     if not session.history.done:
         _text(screen, "Your turns will appear here. Scrambles start a new history.",
-              (56, 757), size=13, color=_MUTED)
+              (48, 553), size=12, color=_MUTED)
         return
     recent = session.history.done[-13:]
-    x = 56
+    x = 48
     if len(session.history.done) > len(recent):
-        _text(screen, "…", (x, 754), size=18, color=_MUTED)
+        _text(screen, "…", (x, 551), size=18, color=_MUTED)
         x += 28
     for i, move in enumerate(recent):
         latest = i == len(recent) - 1
-        _pill(screen, move, (x, 754),
+        _pill(screen, move, (x, 551),
               (235, 235, 253) if latest else (245, 247, 251),
               _ACCENT if latest else _MUTED)
         x += 48
@@ -887,8 +1073,8 @@ def _draw_scene(screen, session, mouse_position=None):
     if mouse_position is None:
         mouse_position = pygame.mouse.get_pos()
     screen.fill(BACKGROUND)
-    _draw_header(screen)
-    _draw_arena(screen, session)
+    _draw_header(screen, mouse_position)
+    _draw_arena(screen, session, mouse_position)
     _draw_controls(screen, session, mouse_position)
     _draw_telemetry(screen, session)
     _draw_shortcuts(screen)
@@ -897,11 +1083,14 @@ def _draw_scene(screen, session, mouse_position=None):
 
 
 def main():
-    """Run the window at 60 FPS; keep cube changes in the GUI session."""
+    """Run a compact, DPI-aware window while drawing on the logical canvas."""
+    _enable_windows_dpi_awareness()
     pygame.init()
     session = _GuiSession()
     try:
-        screen = pygame.display.set_mode(WINDOW_SIZE)
+        viewport_size = _viewport_size(pygame.display.Info())
+        window = pygame.display.set_mode(viewport_size)
+        screen = pygame.Surface(WINDOW_SIZE)
         pygame.display.set_caption("Pocket Cube | 2x2 AI Solver")
         clock = pygame.time.Clock()
         running = True
@@ -913,11 +1102,21 @@ def main():
                 if event.type == pygame.KEYDOWN:
                     session.handle_key(event)
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    session.handle_click(event.pos)
+                    logical_position = _map_display_point(event.pos, viewport_size)
+                    session.handle_click(logical_position)
+                if getattr(session, "exit_requested", False) is True:
+                    running = False
+                    break
             if not running:
                 break
             session.update(pygame.time.get_ticks())
-            _draw_scene(screen, session)
+            mouse_position = _map_display_point(pygame.mouse.get_pos(), viewport_size)
+            _draw_scene(screen, session, mouse_position)
+            if window is not None:
+                if viewport_size == WINDOW_SIZE:
+                    window.blit(screen, (0, 0))
+                else:
+                    pygame.transform.smoothscale(screen, viewport_size, window)
             pygame.display.flip()
             clock.tick(60)
     finally:

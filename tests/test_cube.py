@@ -605,6 +605,126 @@ class TestGuiKeyboard(unittest.TestCase):
                 start.assert_not_called()
             self.assertFalse(session.busy)
 
+    def test_compact_viewport_bounds_and_coordinate_mapping(self):
+        from types import SimpleNamespace
+        width, height = self.gui.WINDOW_SIZE
+        self.assertIsInstance(self.gui.WINDOW_SIZE, tuple)
+        self.assertEqual(len(self.gui.WINDOW_SIZE), 2)
+        self.assertTrue(all(isinstance(value, int) and value > 0
+                            for value in self.gui.WINDOW_SIZE))
+        viewport = self.gui._viewport_size(SimpleNamespace(current_w=800,
+                                                             current_h=500))
+        self.assertLessEqual(viewport[0], round(800 * 0.88))
+        self.assertLessEqual(viewport[1], round(500 * 0.88))
+        self.assertLessEqual(viewport[0] / viewport[1], width / height + 0.002)
+        self.assertEqual(self.gui._viewport_size(
+            SimpleNamespace(current_w=3840, current_h=2160)), self.gui.WINDOW_SIZE)
+        self.assertEqual(self.gui._map_display_point((viewport[0] // 2,
+                                                       viewport[1] // 2), viewport),
+                         (width // 2, height // 2))
+
+    def test_windows_dpi_awareness_tries_per_monitor_api(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        dpi_call = Mock()
+        windll = SimpleNamespace(shcore=SimpleNamespace(
+            SetProcessDpiAwareness=dpi_call))
+        with patch.object(self.gui.ctypes, "windll", windll, create=True):
+            self.gui._enable_windows_dpi_awareness()
+        dpi_call.assert_called_once_with(1)
+
+    def test_exit_button_and_q_key_set_clean_exit_request(self):
+        pg = self.pygame
+        session = self.gui._GuiSession()
+        exit_rect = self.gui._button_rects()["exit"]
+        self.assertEqual(self.gui._hit_test(exit_rect.center), "exit")
+        session.handle_click(exit_rect.center, now=0)
+        self.assertTrue(session.exit_requested)
+        session = self.gui._GuiSession()
+        session.handle_key(self.key(pg.K_q), now=0)
+        self.assertTrue(session.exit_requested)
+
+    def test_view_switch_works_from_v_and_header_button(self):
+        pg = self.pygame
+        session = self.gui._GuiSession(state=apply(SOLVED, "R"))
+        original = session.state
+        session.handle_key(self.key(pg.K_v), now=0)
+        self.assertEqual(session.view_mode, "3D Isometric")
+        view_rect = self.gui._button_rects()["view"]
+        self.assertEqual(self.gui._hit_test(view_rect.center), "view")
+        session.handle_click(view_rect.center, now=0)
+        self.assertEqual(session.view_mode, "2D Net")
+        self.assertEqual(session.state, original)
+
+    def test_algorithm_selector_offers_the_three_working_searches(self):
+        session = self.gui._GuiSession()
+        self.assertEqual(self.gui._solver_names(),
+                         ["IDA*", "BFS", "Bidirectional BFS"])
+        selected = [session.active_solver]
+        for _ in range(2):
+            session.handle_click(self.gui._button_rects()["solver"].center, now=0)
+            selected.append(session.active_solver)
+        self.assertEqual(selected, ["IDA*", "BFS", "Bidirectional BFS"])
+
+    def test_dbl_anchor_stickers_are_marked_in_net_and_mini_references(self):
+        pg = self.pygame
+        net = pg.Surface(self.gui.WINDOW_SIZE)
+        self.gui.draw_cube(net, SOLVED, self.gui._CUBE_ORIGIN, sticker_size=32)
+        net_markers = ((323, 437), (553, 341), (227, 341))
+        self.assertTrue(all(net.get_at(position)[:3] == self.gui._ANCHOR
+                            for position in net_markers))
+        mini = pg.Surface(self.gui.WINDOW_SIZE)
+        facelets = get_facelets(SOLVED)
+        for face, center_x in (("L", 262), ("B", 378), ("D", 494)):
+            self.gui._draw_mini_reference(mini, facelets, face, center_x, 407)
+        mini_markers = ((258, 438), (388, 438), (490, 438))
+        self.assertTrue(all(mini.get_at(position)[:3] == self.gui._ANCHOR
+                            for position in mini_markers))
+
+    def test_fixed_dbl_anchor_badge_and_hint_render_in_both_views(self):
+        from unittest.mock import patch
+        pg = self.pygame
+        session = self.gui._GuiSession()
+        anchor = self.gui._button_rects()["anchor"]
+        session.handle_click(anchor.center, now=0)
+        self.assertTrue(session.anchor_hint_pinned)
+        screen = pg.Surface(self.gui.WINDOW_SIZE)
+        for view in ("2D Net", "3D Isometric"):
+            with self.subTest(view=view):
+                session.view_mode = view
+                with patch.object(self.gui, "_text", wraps=self.gui._text) as draw_text:
+                    self.gui._draw_scene(screen, session, (0, 0))
+                labels = [call.args[1] for call in draw_text.call_args_list]
+                self.assertIn("Anchor: DBL (Fixed)", labels)
+                self.assertTrue(any(label.startswith("Fixed Anchor Cubie (DBL):")
+                                    for label in labels))
+                self.assertIn("Exit", labels)
+                if view == "3D Isometric":
+                    self.assertIn("U / Up", labels)
+                    self.assertIn("F / Front", labels)
+                    self.assertIn("R / Right", labels)
+        session.handle_click(anchor.center, now=0)
+        self.assertFalse(session.anchor_hint_pinned)
+        session.view_mode = "2D Net"
+        with patch.object(self.gui, "_text", wraps=self.gui._text) as draw_text:
+            self.gui._draw_scene(screen, session, anchor.center)
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertTrue(any(label.startswith("Fixed Anchor Cubie (DBL):")
+                            for label in labels))
+
+    def test_solved_cube_banner_and_scramble_guidance_are_rendered(self):
+        from unittest.mock import patch
+        session = self.gui._GuiSession()
+        screen = self.pygame.Surface(self.gui.WINDOW_SIZE)
+        with patch.object(self.gui, "_text", wraps=self.gui._text) as draw_text:
+            self.gui._draw_scene(screen, session, (0, 0))
+            self.gui._draw_controls(screen, session, (0, 0))
+        labels = [call.args[1] for call in draw_text.call_args_list]
+        self.assertIn(
+            "Cube is solved — press Scramble (Space) first, then click Solve (Enter) for AI solution",
+            labels)
+        self.assertIn("Solve", labels)
+
     def test_hint_prefers_ida_and_applies_one_move_with_undo(self):
         from concurrent.futures import Future
         from unittest.mock import Mock, patch
@@ -670,21 +790,54 @@ class TestGuiKeyboard(unittest.TestCase):
 
     def test_event_loop_routes_only_left_mouse_clicks(self):
         from unittest.mock import Mock, patch
+        from types import SimpleNamespace
         pg = self.pygame
         position = self.gui._button_rects()["hint"].center
         events = [pg.event.Event(pg.MOUSEBUTTONDOWN, button=3, pos=position),
                   pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=position),
                   pg.event.Event(pg.QUIT)]
         session = Mock()
-        with patch.object(pg, "init"), patch.object(pg, "quit"), \
+        with patch.object(self.gui, "_enable_windows_dpi_awareness"), \
+                patch.object(pg, "init"), patch.object(pg, "quit"), \
                 patch.object(pg.display, "set_mode"), \
+                patch.object(pg.display, "Info", return_value=SimpleNamespace(
+                    current_w=1600, current_h=900)), \
                 patch.object(pg.display, "set_caption"), \
                 patch.object(pg.time, "Clock"), \
+                patch.object(pg.mouse, "get_pos", return_value=(0, 0)), \
                 patch.object(pg.event, "get", return_value=events), \
                 patch.object(self.gui, "_GuiSession", return_value=session):
             self.gui.main()
         session.handle_click.assert_called_once_with(position)
         session.close.assert_called_once_with()
+
+    def test_event_loop_stops_on_exit_button_before_processing_later_events(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        pg = self.pygame
+        session = self.gui._GuiSession()
+        display_info = SimpleNamespace(current_w=800, current_h=500)
+        viewport = self.gui._viewport_size(display_info)
+        logical_exit = self.gui._button_rects()["exit"].center
+        exit_position = (round(logical_exit[0] * viewport[0] / self.gui.WINDOW_SIZE[0]),
+                         round(logical_exit[1] * viewport[1] / self.gui.WINDOW_SIZE[1]))
+        events = [pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=exit_position),
+                  self.key(pg.K_f)]
+        with patch.object(self.gui, "_enable_windows_dpi_awareness"), \
+                patch.object(pg, "init"), patch.object(pg, "quit"), \
+                patch.object(pg.display, "set_mode"), \
+                patch.object(pg.display, "Info", return_value=display_info), \
+                patch.object(pg.display, "set_caption"), \
+                patch.object(pg.display, "flip"), \
+                patch.object(pg.time, "Clock"), \
+                patch.object(pg.event, "get", return_value=events), \
+                patch.object(pg.mouse, "get_pos", return_value=(0, 0)), \
+                patch.object(self.gui, "_GuiSession", return_value=session), \
+                patch.object(session, "close", wraps=session.close) as close:
+            self.gui.main()
+        self.assertTrue(session.exit_requested)
+        self.assertEqual(session.state, SOLVED)
+        close.assert_called_once_with()
 
     def test_pause_speed_and_stop_preserve_applied_playback_history(self):
         from concurrent.futures import Future
