@@ -469,5 +469,624 @@ class TestFacelets(unittest.TestCase):
         self.assertEqual(get_facelets(state), expected)
 
 
+class TestGuiKeyboard(unittest.TestCase):
+    """Exercise keyboard play without starting Pygame or opening a window."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import pygame
+        except ModuleNotFoundError:
+            raise unittest.SkipTest("Pygame is optional for core cube tests")
+        from src.gui import main
+        cls.pygame = pygame
+        cls.gui = main
+
+    def key(self, key, modifiers=0, repeat=False):
+        return self.pygame.event.Event(
+            self.pygame.KEYDOWN, key=key, mod=modifiers, repeat=repeat
+        )
+
+    def test_face_keys_cover_all_moves_and_inverse_turns_restore_cube(self):
+        pg = self.pygame
+        translated = set()
+        for key, digit, face in ((pg.K_u, pg.K_1, "U"),
+                                 (pg.K_r, pg.K_2, "R"),
+                                 (pg.K_f, pg.K_3, "F")):
+            variants = ((key, 0, face), (key, pg.KMOD_LSHIFT, face + "'"),
+                        (key, pg.KMOD_RSHIFT, face + "'"),
+                        (key, pg.KMOD_LALT, face + "2"),
+                        (key, pg.KMOD_RALT | pg.KMOD_LSHIFT, face + "2"),
+                        (digit, 0, face + "2"))
+            for pressed, modifiers, move in variants:
+                with self.subTest(move=move, modifiers=modifiers):
+                    event = self.key(pressed, modifiers)
+                    self.assertEqual(self.gui._move_for_key(event), move)
+                    session = self.gui._GuiSession()
+                    session.handle_key(event)
+                    self.assertEqual(session.state, apply(SOLVED, move))
+                    translated.add(move)
+        self.assertEqual(translated, set(MOVE_NAMES))
+        session = self.gui._GuiSession()
+        session.handle_key(self.key(pg.K_r))
+        self.assertFalse(is_solved(session.state))
+        session.handle_key(self.key(pg.K_r, pg.KMOD_RSHIFT))
+        self.assertEqual(session.state, SOLVED)
+
+    def test_history_round_trip_and_new_turn_discards_redo(self):
+        pg = self.pygame
+        session, independent = self.gui._GuiSession(), self.gui._GuiSession()
+        states = [SOLVED]
+        for key, move in ((pg.K_r, "R"), (pg.K_u, "U"), (pg.K_3, "F2")):
+            session.handle_key(self.key(key))
+            states.append(apply(states[-1], move))
+            self.assertEqual(session.state, states[-1])
+        for expected in reversed(states[:-1]):
+            session.handle_key(self.key(pg.K_z, pg.KMOD_CTRL))
+            self.assertEqual(session.state, expected)
+        session.handle_key(self.key(pg.K_z, pg.KMOD_CTRL))
+        self.assertEqual(session.state, SOLVED)
+        for expected in states[1:]:
+            session.handle_key(self.key(pg.K_y, pg.KMOD_CTRL))
+            self.assertEqual(session.state, expected)
+        session.handle_key(self.key(pg.K_z, pg.KMOD_CTRL))
+        session.handle_key(self.key(pg.K_f))
+        expected = apply(states[-2], "F")
+        session.handle_key(self.key(pg.K_y, pg.KMOD_CTRL))
+        self.assertEqual(session.state, expected)
+        self.assertFalse(session.history.can_redo())
+        self.assertEqual(independent.state, SOLVED)
+        self.assertFalse(independent.history.can_undo())
+        self.assertFalse(independent.history.can_redo())
+
+    def test_reset_and_scramble_clear_undo_and_redo(self):
+        from unittest.mock import patch
+        pg = self.pygame
+        scrambled = apply(apply(SOLVED, "F2"), "U")
+        for reset_key, expected in ((pg.K_ESCAPE, SOLVED),
+                                    (pg.K_SPACE, scrambled)):
+            with self.subTest(key=reset_key):
+                session = self.gui._GuiSession()
+                session.handle_key(self.key(pg.K_r))
+                session.handle_key(self.key(pg.K_f))
+                session.handle_key(self.key(pg.K_z, pg.KMOD_CTRL))
+                self.assertTrue(session.history.can_undo())
+                self.assertTrue(session.history.can_redo())
+                with patch.object(self.gui, "scramble",
+                                  return_value=(scrambled, ["F2", "U"])):
+                    session.handle_key(self.key(reset_key))
+                self.assertEqual(session.state, expected)
+                for shortcut in (pg.K_z, pg.K_y):
+                    session.handle_key(self.key(shortcut, pg.KMOD_CTRL))
+                    self.assertEqual(session.state, expected)
+                self.assertFalse(session.history.can_undo())
+                self.assertFalse(session.history.can_redo())
+
+    def test_reserved_shortcuts_and_repeats_leave_cube_unchanged(self):
+        from unittest.mock import patch
+        pg = self.pygame
+        session = self.gui._GuiSession()
+        session.handle_key(self.key(pg.K_f))
+        before = session.state
+        events = (self.key(pg.K_r, pg.KMOD_CTRL),
+                  self.key(pg.K_r, pg.KMOD_META), self.key(pg.K_r, repeat=True))
+        with patch.object(self.gui, "_start_search") as search:
+            for event in events:
+                session.handle_key(event)
+                self.assertEqual(session.state, before)
+            search.assert_not_called()
+        session.handle_key(self.key(pg.K_z, pg.KMOD_CTRL))
+        self.assertEqual(session.state, SOLVED)
+        self.assertFalse(session.history.can_undo())
+
+    def test_solver_selection_uses_registry_and_recovers_missing_selection(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock, patch
+        registry = {"Alternative": Mock(), "Greedy": Mock()}
+        with patch.dict(SOLVERS, registry, clear=True):
+            session = self.gui._GuiSession(state=apply(SOLVED, "R"))
+            self.assertEqual(session.active_solver, "Alternative")
+            for expected in ("Greedy", "Alternative"):
+                session.perform_action("solver", now=0)
+                self.assertEqual(session.active_solver, expected)
+            session.active_solver = "Removed solver"
+            with patch.object(self.gui, "_start_search", return_value=Future()) as start:
+                session.perform_action("solve", now=0)
+                start.assert_called_once_with("Alternative", session.state)
+            self.assertEqual(session.active_solver, "Alternative")
+            SOLVERS["IDA*"] = Mock()
+            self.assertEqual(self.gui._GuiSession().active_solver, "IDA*")
+        with patch.dict(SOLVERS, {}, clear=True):
+            session = self.gui._GuiSession(state=apply(SOLVED, "R"))
+            self.assertEqual(session.active_solver, "")
+            with patch.object(self.gui, "_start_search") as start:
+                session.perform_action("solve", now=0)
+                session.perform_action("hint", now=0)
+                start.assert_not_called()
+            self.assertFalse(session.busy)
+
+    def test_hint_prefers_ida_and_applies_one_move_with_undo(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock, patch
+        original = apply(apply(SOLVED, "R"), "U")
+        pending = Future()
+        registry = {"Greedy": Mock(), "IDA*": Mock()}
+        with patch.dict(SOLVERS, registry, clear=True), \
+                patch.object(self.gui, "_start_search", return_value=pending) as start:
+            session = self.gui._GuiSession(state=original, active_solver="Greedy")
+            session.handle_key(self.key(self.pygame.K_h))
+            start.assert_called_once_with("IDA*", original)
+            session.update(0)
+            self.assertEqual(session.state, original)
+            pending.set_result(self.gui._SearchResult("IDA*", ("U'", "R'"), 37, 2.5))
+            session.update(10)
+        expected = apply(original, "U'")
+        self.assertEqual(session.state, expected)
+        self.assertEqual(session.hint_move, "U'")
+        self.assertEqual((session.result.nodes, session.result.elapsed_ms), (37, 2.5))
+        self.assertFalse(session.playing)
+        session.update(10000)
+        self.assertEqual(session.state, expected)
+        session.perform_action("undo", now=10000)
+        self.assertEqual(session.state, original)
+
+    def test_solve_click_queues_timed_playback_and_all_turns_can_be_undone(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        original = apply(apply(SOLVED, "R"), "U")
+        session = self.gui._GuiSession(state=original)
+        rects = self.gui._button_rects()
+        self.assertIsNone(self.gui._hit_test((0, 0)))
+        session.handle_click((0, 0), now=0)
+        session.handle_click(rects["undo"].center, now=0)
+        self.assertEqual(session.state, original)
+        pending = Future()
+        with patch.object(self.gui, "_start_search", return_value=pending) as start:
+            self.assertEqual(self.gui._hit_test(rects["solve"].center), "solve")
+            session.handle_click(rects["solve"].center, now=0)
+            session.handle_click(rects["solve"].center, now=1)
+            session.handle_key(self.key(self.pygame.K_f))
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(session.state, original)
+            pending.set_result(self.gui._SearchResult(session.active_solver,
+                                                      ("U'", "R'"), 21, 1.25))
+            session.update(100)
+        self.assertTrue(session.playing)
+        self.assertEqual(session.solution_index, 0)
+        session.update(549)
+        self.assertEqual(session.state, original)
+        session.update(550)
+        self.assertEqual(session.state, apply(original, "U'"))
+        self.assertEqual(session.solution_index, 1)
+        session.update(1000)
+        self.assertEqual(session.state, SOLVED)
+        self.assertFalse(session.playing)
+        for expected in (apply(original, "U'"), original):
+            session.perform_action("undo", now=1000)
+            self.assertEqual(session.state, expected)
+        for _ in range(2):
+            session.perform_action("redo", now=1000)
+        self.assertEqual(session.state, SOLVED)
+
+    def test_event_loop_routes_only_left_mouse_clicks(self):
+        from unittest.mock import Mock, patch
+        pg = self.pygame
+        position = self.gui._button_rects()["hint"].center
+        events = [pg.event.Event(pg.MOUSEBUTTONDOWN, button=3, pos=position),
+                  pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=position),
+                  pg.event.Event(pg.QUIT)]
+        session = Mock()
+        with patch.object(pg, "init"), patch.object(pg, "quit"), \
+                patch.object(pg.display, "set_mode"), \
+                patch.object(pg.display, "set_caption"), \
+                patch.object(pg.time, "Clock"), \
+                patch.object(pg.event, "get", return_value=events), \
+                patch.object(self.gui, "_GuiSession", return_value=session):
+            self.gui.main()
+        session.handle_click.assert_called_once_with(position)
+        session.close.assert_called_once_with()
+
+    def test_pause_speed_and_stop_preserve_applied_playback_history(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        original = apply(apply(apply(SOLVED, "R"), "U"), "F")
+        session = self.gui._GuiSession(state=original)
+        pending = Future()
+        with patch.object(self.gui, "_start_search", return_value=pending):
+            session.perform_action("solve", now=0)
+        pending.set_result(self.gui._SearchResult(session.active_solver,
+                                                  ("F'", "U'", "R'"), 3, 1.0))
+        session.update(0)
+        session.perform_action("pause", now=100)
+        session.update(10000)
+        self.assertEqual(session.state, original)
+        session.perform_action("pause", now=10000)
+        session.update(10450)
+        after_first = apply(original, "F'")
+        self.assertEqual(session.state, after_first)
+        session.perform_action("speed", now=10450)
+        session.update(10674)
+        self.assertEqual(session.state, after_first)
+        session.update(10675)
+        self.assertEqual(session.state, apply(after_first, "U'"))
+        session.perform_action("stop", now=10675)
+        session.update(20000)
+        self.assertEqual(session.state, apply(after_first, "U'"))
+        self.assertFalse(session.busy)
+        session.perform_action("undo", now=20000)
+        self.assertEqual(session.state, after_first)
+
+    def test_reset_and_stop_ignore_completed_search_results(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        original = apply(SOLVED, "R")
+        for action in ("reset", "stop"):
+            with self.subTest(action=action):
+                session = self.gui._GuiSession(state=original)
+                pending = Future()
+                with patch.object(self.gui, "_start_search", return_value=pending):
+                    session.perform_action("solve", now=0)
+                session.perform_action(action, now=1)
+                session.handle_key(self.key(self.pygame.K_f))
+                expected = apply(SOLVED if action == "reset" else original, "F")
+                pending.set_result(self.gui._SearchResult(session.active_solver,
+                                                          ("R'",), 1, 1.0))
+                session.update(10000)
+                self.assertEqual(session.state, expected)
+                self.assertFalse(session.busy)
+                self.assertIsNone(session.result)
+                self.assertEqual(session.solution_moves, ())
+
+    def test_worker_runs_without_blocking_controls_and_rejects_invalid_solutions(self):
+        from threading import Event
+        from unittest.mock import patch
+        original = apply(SOLVED, "R")
+        entered, release = Event(), Event()
+
+        def gated_solver(state):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("Test worker was not released")
+            return ["R'"], 17
+
+        with patch.dict(SOLVERS, {"Gated": gated_solver}, clear=True):
+            session = self.gui._GuiSession(state=original)
+            try:
+                session.perform_action("solve", now=0)
+                self.assertTrue(entered.wait(3))
+                future = session._job.future
+                self.assertFalse(future.done())
+                session.perform_action("speed", now=1)
+                session.perform_action("reset", now=2)
+                self.assertEqual(session.state, SOLVED)
+                self.assertFalse(future.done())
+            finally:
+                release.set()
+            result = future.result(timeout=3)
+            self.assertEqual((result.moves, result.nodes), (("R'",), 17))
+            self.assertGreaterEqual(result.elapsed_ms, 0)
+            session.update(10)
+            self.assertIsNone(session.result)
+        invalid = (([], 1), (["U"], 1), (["invalid"], 1), (["R'"], True),
+                   RuntimeError("Solver failed"))
+        for returned in invalid:
+            def broken_solver(state):
+                if isinstance(returned, Exception):
+                    raise returned
+                return returned
+
+            with self.subTest(returned=returned), \
+                    patch.dict(SOLVERS, {"Invalid": broken_solver}, clear=True):
+                session = self.gui._GuiSession(state=original)
+                session.perform_action("solve", now=0)
+                expected_error = RuntimeError if isinstance(returned, RuntimeError) else ValueError
+                with self.assertRaises(expected_error):
+                    session._job.future.result(timeout=3)
+                session.update(1)
+                self.assertEqual(session.state, original)
+                self.assertTrue(session.error)
+                self.assertFalse(session.busy)
+                self.assertFalse(session.history.can_undo())
+
+
+class TestGuiPlaySession(unittest.TestCase):
+    """Verify ranked play using deterministic ticks and isolated score files."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import pygame
+        except ModuleNotFoundError:
+            raise unittest.SkipTest("Pygame is optional for core cube tests")
+        from src.gui import main
+        cls.pygame = pygame
+        cls.gui = main
+
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        temporary = TemporaryDirectory(prefix="cube-gui-tests-")
+        self.addCleanup(temporary.cleanup)
+        self.score_path = Path(temporary.name) / "leaderboard.txt"
+
+    def session(self, **kwargs):
+        session = self.gui._GuiSession(
+            leaderboard=self.gui._LeaderboardStore(self.score_path), **kwargs
+        )
+        self.addCleanup(session.close)
+        return session
+
+    def key(self, key, modifiers=0):
+        return self.pygame.event.Event(
+            self.pygame.KEYDOWN, key=key, mod=modifiers, repeat=False
+        )
+
+    def scramble_round(self, session, now, moves=("R",)):
+        from unittest.mock import patch
+        state = SOLVED
+        for move in moves:
+            state = apply(state, move)
+        with patch.object(self.gui, "scramble", return_value=(state, list(moves))):
+            session.perform_action("scramble", now)
+        return state
+
+    def test_play_timer_pauses_resumes_resets_and_formats_tenths(self):
+        timer = self.gui._PlayTimer()
+        self.assertEqual(timer.elapsed_ms(1000), 0)
+        timer.start(1000)
+        timer.start(1300)
+        self.assertEqual(timer.elapsed_ms(1600), 600)
+        timer.pause(1600)
+        self.assertEqual(timer.elapsed_ms(10000), 600)
+        timer.start(20000)
+        self.assertEqual(timer.elapsed_ms(20700), 1300)
+        timer.pause(20700)
+        timer.reset()
+        self.assertEqual(timer.elapsed_ms(50000), 0)
+        self.assertIsNone(timer.started_at)
+        for value, expected in ((-10, "00:00.0"), (99, "00:00.0"),
+                                (100, "00:00.1"), (61199, "01:01.1")):
+            with self.subTest(milliseconds=value):
+                self.assertEqual(self.gui._format_play_time(value), expected)
+
+    def test_only_scrambled_manual_round_scores_once_after_first_player_action(self):
+        pg, session = self.pygame, self.session()
+        session.handle_key(self.key(pg.K_r), 100)
+        session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), 500)
+        self.assertEqual(session.leaderboard.top(), [])
+        self.assertFalse(session.round_started)
+        self.scramble_round(session, 1000)
+        self.assertEqual(session.player_move_count, 0)
+        self.assertEqual(session.timer.elapsed_ms(10000), 0)
+        session.handle_key(self.key(pg.K_f), 10000)
+        session.handle_key(self.key(pg.K_f, pg.KMOD_SHIFT), 11500)
+        session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), 13000)
+        self.assertEqual(session.state, SOLVED)
+        self.assertEqual(session.player_move_count, 3)
+        self.assertTrue(session.round_finished)
+        self.assertEqual(session.timer.elapsed_ms(50000), 3000)
+        self.assertEqual(session.leaderboard.top(), [("Player", 3.0)])
+        session.perform_action("undo", 14000)
+        self.assertEqual(session.player_move_count, 2)
+        session.perform_action("redo", 15000)
+        self.assertEqual(session.player_move_count, 3)
+        self.assertEqual(session.leaderboard.top(), [("Player", 3.0)])
+        session.perform_action("reset", 16000)
+        self.assertFalse(session.round_started)
+        self.assertFalse(session.round_finished)
+        self.assertEqual(session.player_move_count, 0)
+        self.assertEqual(session.timer.elapsed_ms(20000), 0)
+
+    def test_ai_playback_pauses_timer_and_history_preserves_player_provenance(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        pg, session = self.pygame, self.session()
+        self.scramble_round(session, 0)
+        session.handle_key(self.key(pg.K_u), 1000)
+        pending = Future()
+        with patch.object(self.gui, "_start_search", return_value=pending):
+            session.perform_action("solve", 2000)
+        self.assertTrue(session.assisted)
+        self.assertEqual(session.timer.elapsed_ms(9000), 1000)
+        pending.set_result(self.gui._SearchResult("IDA*", ("U'", "R'"), 8, 2.0))
+        session.update(10000)
+        session.perform_action("pause", 10050)
+        session.update(50000)
+        self.assertEqual(session.state, apply(apply(SOLVED, "R"), "U"))
+        self.assertEqual(session.timer.elapsed_ms(50000), 1000)
+        session.perform_action("pause", 50000)
+        session.update(50450)
+        session.update(50900)
+        self.assertEqual(session.state, SOLVED)
+        self.assertEqual(session.player_move_count, 1)
+        self.assertEqual(session.timer.elapsed_ms(50900), 1000)
+        self.assertEqual(session.leaderboard.top(), [])
+        for expected in (1, 1, 0):
+            session.perform_action("undo", 51000)
+            self.assertEqual(session.player_move_count, expected)
+        for expected in (1, 1, 1):
+            session.perform_action("redo", 52000)
+            self.assertEqual(session.player_move_count, expected)
+        self.assertEqual(session.state, SOLVED)
+        self.assertEqual(session.leaderboard.top(), [])
+
+    def test_discarded_ai_request_stays_unranked_and_timer_resumes_on_human_turn(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        pg, session = self.pygame, self.session()
+        self.scramble_round(session, 0)
+        session.handle_key(self.key(pg.K_u), 1000)
+        pending = Future()
+        with patch.object(self.gui, "_start_search", return_value=pending):
+            session.perform_action("hint", 2000)
+        session.perform_action("stop", 3000)
+        self.assertTrue(session.assisted)
+        self.assertEqual(session.timer.elapsed_ms(4000), 1000)
+        session.handle_key(self.key(pg.K_u, pg.KMOD_SHIFT), 5000)
+        pending.set_result(self.gui._SearchResult("IDA*", ("U'", "R'"), 8, 2.0))
+        session.update(6000)
+        self.assertEqual(session.state, apply(SOLVED, "R"))
+        self.assertIsNone(session.result)
+        session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), 7000)
+        self.assertEqual(session.state, SOLVED)
+        self.assertTrue(session.round_finished)
+        self.assertEqual(session.timer.elapsed_ms(20000), 3000)
+        self.assertEqual(session.leaderboard.top(), [])
+
+    def test_time_attack_blocks_ai_and_ranks_from_scramble_until_win(self):
+        from unittest.mock import patch
+        pg, session = self.pygame, self.session()
+        session.handle_key(self.key(pg.K_t), 100)
+        self.assertTrue(session.time_attack)
+        self.assertEqual(session.attack_status, "ready")
+        session.handle_key(self.key(pg.K_r), 200)
+        self.assertEqual(session.state, SOLVED)
+        with patch.object(self.gui, "_start_search") as start:
+            for action in ("solve", "hint"):
+                self.assertFalse(session.action_enabled(action))
+                session.perform_action(action, 500)
+            self.scramble_round(session, 1000)
+            self.assertEqual(session.attack_remaining_ms(1000), 60000)
+            self.assertEqual(session.attack_status, "running")
+            for action in ("solve", "hint"):
+                session.perform_action(action, 2000)
+            start.assert_not_called()
+        session.handle_key(self.key(pg.K_u), 5000)
+        session.handle_key(self.key(pg.K_u, pg.KMOD_SHIFT), 6000)
+        session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), 11000)
+        self.assertEqual(session.attack_status, "won")
+        self.assertEqual(session.attack_remaining_ms(90000), 50000)
+        self.assertEqual(session.timer.elapsed_ms(90000), 6000)
+        self.assertEqual(session.leaderboard.top(), [("Player", 10.0)])
+        for action in ("undo", "redo"):
+            self.assertFalse(session.action_enabled(action))
+            session.perform_action(action, 12000)
+        session.handle_key(self.key(pg.K_f), 12000)
+        self.assertEqual(session.state, SOLVED)
+
+    def test_time_attack_checks_deadline_before_key_click_and_update(self):
+        pg = self.pygame
+        for elapsed, action in ((59999, "key"), (60000, "key"),
+                                (60000, "click"), (60000, "update")):
+            with self.subTest(elapsed=elapsed, action=action):
+                session = self.session(time_attack=True)
+                original = self.scramble_round(session, 1000)
+                now = 1000 + elapsed
+                if action == "key":
+                    session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), now)
+                elif action == "click":
+                    session.handle_click(self.gui._button_rects()["undo"].center, now)
+                else:
+                    session.update(now)
+                if elapsed < 60000:
+                    self.assertEqual(session.attack_status, "won")
+                    self.assertEqual(session.state, SOLVED)
+                    self.assertEqual(session.leaderboard.top(), [("Player", 59.999)])
+                    self.score_path.unlink()
+                else:
+                    self.assertEqual(session.attack_status, "timeout")
+                    self.assertEqual(session.state, original)
+                    self.assertEqual(session.attack_remaining_ms(now), 0)
+                    self.assertTrue(session.round_finished)
+                    self.assertEqual(session.leaderboard.top(), [])
+                    session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), now + 1)
+                    self.assertEqual(session.state, original)
+
+    def test_time_attack_new_scramble_reset_and_mode_start_fresh_rounds(self):
+        pg, session = self.pygame, self.session(time_attack=True)
+        self.scramble_round(session, 1000)
+        session.handle_key(self.key(pg.K_u), 1500)
+        self.assertEqual(session.player_move_count, 1)
+        self.scramble_round(session, 4000)
+        self.assertEqual(session.attack_started_at, 4000)
+        self.assertEqual(session.attack_remaining_ms(4000), 60000)
+        self.assertEqual(session.player_move_count, 0)
+        self.assertEqual(session.timer.elapsed_ms(8000), 0)
+        session.update(64000)
+        self.assertEqual(session.attack_status, "timeout")
+        self.scramble_round(session, 70000)
+        self.assertEqual(session.attack_status, "running")
+        self.assertFalse(session.round_finished)
+        session.perform_action("reset", 71000)
+        self.assertTrue(session.time_attack)
+        self.assertEqual(session.attack_status, "ready")
+        self.assertEqual(session.state, SOLVED)
+        self.assertIsNone(session.attack_started_at)
+        session.perform_action("mode", 72000)
+        self.assertFalse(session.time_attack)
+        self.assertFalse(session.round_started)
+        self.assertFalse(session.assisted)
+        self.assertEqual(session.leaderboard.top(), [])
+
+    def test_leaderboard_filters_bad_records_and_sorts_top_five(self):
+        self.score_path.write_text(
+            '\ufeffname,seconds\nFast\t0\n"Ada, One",2.5\nHana;1.2\n'
+            'Bob 3.5\nElly,5\nFarah,6\nSlow,9\nbroken\n'
+            'Missing,\n,2\nBad,nan\nBad,inf\nBad,-inf\nBad,-1\n',
+            encoding="utf-8",
+        )
+        store = self.gui._LeaderboardStore(self.score_path)
+        self.assertEqual(store.top(), [("Fast", 0.0), ("Hana", 1.2),
+                                       ("Ada, One", 2.5), ("Bob", 3.5), ("Elly", 5.0)])
+        before = self.score_path.read_bytes()
+        for seconds in (True, "1", -1, float("nan"), float("inf")):
+            with self.subTest(seconds=seconds):
+                self.assertFalse(store.add_score("Invalid", seconds))
+        self.assertEqual(self.score_path.read_bytes(), before)
+        self.assertTrue(store.add_score("  New   Player  ", 1.5))
+        self.assertEqual(store.top(), [("Fast", 0.0), ("Hana", 1.2),
+                                       ("New Player", 1.5), ("Ada, One", 2.5), ("Bob", 3.5)])
+        self.assertIn('"Ada, One",2.500', self.score_path.read_text(encoding="utf-8"))
+
+    def test_leaderboard_read_errors_and_atomic_failure_preserve_records(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        store = self.gui._LeaderboardStore(self.score_path)
+        self.assertEqual(store.top(), [])
+        self.assertIsNone(store.error)
+        self.score_path.write_text("Existing,5.000\n", encoding="utf-8")
+        before = self.score_path.read_bytes()
+        with patch.object(self.gui.os, "replace", side_effect=PermissionError("locked")):
+            self.assertFalse(store.add_score("New", 1.0))
+        self.assertEqual(self.score_path.read_bytes(), before)
+        self.assertEqual(list(self.score_path.parent.glob(".leaderboard-*.tmp")), [])
+        self.assertIsNotNone(store.error)
+        with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+            self.assertEqual(store.top(), [])
+            self.assertIsNotNone(store.error)
+            self.assertFalse(store.add_score("New", 1.0))
+        self.assertEqual(self.score_path.read_bytes(), before)
+        directory_store = self.gui._LeaderboardStore(self.score_path.parent)
+        self.assertEqual(directory_store.top(), [])
+        self.assertIsNotNone(directory_store.error)
+        self.assertFalse(directory_store.add_score("New", 1.0))
+        self.score_path.write_bytes(b"\xff\xfeinvalid utf8")
+        self.assertEqual(store.top(), [])
+        self.assertIsNotNone(store.error)
+        self.assertFalse(store.add_score("New", 1.0))
+        self.assertEqual(self.score_path.read_bytes(), b"\xff\xfeinvalid utf8")
+
+    def test_leaderboard_renderer_shows_empty_state_then_loaded_records(self):
+        from unittest.mock import Mock, patch
+        session, screen = self.session(), Mock()
+        with patch.object(self.gui, "_card"), \
+                patch.object(self.gui, "_fit_text", side_effect=lambda text, *args: text), \
+                patch.object(self.gui, "_text") as draw_text:
+            self.gui._draw_leaderboard(screen, session)
+            labels = [call.args[1] for call in draw_text.call_args_list]
+            self.assertTrue(any(label.startswith("No records yet") for label in labels))
+            self.score_path.write_text("Second,12.3\nFirst,2.5\n", encoding="utf-8")
+            session.refresh_leaderboard()
+            draw_text.reset_mock()
+            self.gui._draw_leaderboard(screen, session)
+            labels = [call.args[1] for call in draw_text.call_args_list]
+            self.assertIn("01", labels)
+            self.assertIn("02", labels)
+            self.assertLess(labels.index("First"), labels.index("Second"))
+            self.assertIn("00:02.5", labels)
+            self.assertIn("00:12.3", labels)
+            self.assertFalse(any(label.startswith("No records yet") for label in labels))
+
+
 if __name__ == "__main__":
     unittest.main()
