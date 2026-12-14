@@ -605,23 +605,38 @@ class TestGuiKeyboard(unittest.TestCase):
                 start.assert_not_called()
             self.assertFalse(session.busy)
 
-    def test_compact_viewport_bounds_and_coordinate_mapping(self):
+    def test_window_starts_medium_and_presets_fit_desktop(self):
         from types import SimpleNamespace
-        width, height = self.gui.WINDOW_SIZE
-        self.assertIsInstance(self.gui.WINDOW_SIZE, tuple)
-        self.assertEqual(len(self.gui.WINDOW_SIZE), 2)
-        self.assertTrue(all(isinstance(value, int) and value > 0
-                            for value in self.gui.WINDOW_SIZE))
-        viewport = self.gui._viewport_size(SimpleNamespace(current_w=800,
-                                                             current_h=500))
-        self.assertLessEqual(viewport[0], round(800 * 0.88))
-        self.assertLessEqual(viewport[1], round(500 * 0.88))
-        self.assertLessEqual(viewport[0] / viewport[1], width / height + 0.002)
-        self.assertEqual(self.gui._viewport_size(
-            SimpleNamespace(current_w=3840, current_h=2160)), self.gui.WINDOW_SIZE)
-        self.assertEqual(self.gui._map_display_point((viewport[0] // 2,
-                                                       viewport[1] // 2), viewport),
-                         (width // 2, height // 2))
+        self.assertEqual(self.gui.WINDOW_SIZE, (1120, 700))
+        desktop = SimpleNamespace(current_w=1920, current_h=1080)
+        self.assertEqual(self.gui._viewport_size(desktop), (1240, 780))
+        presets = {"S": (1060, 680), "M": (1240, 780), "L": (1440, 900)}
+        self.assertEqual(self.gui._WINDOW_PRESETS, presets)
+        for preset in presets.values():
+            self.assertEqual(self.gui._viewport_size(desktop, preset), preset)
+            for w, h in ((800, 900), (1366, 768)):
+                with self.subTest(preset=preset, desktop=(w, h)):
+                    info = SimpleNamespace(current_w=w, current_h=h)
+                    width, height = self.gui._viewport_size(info, preset)
+                    self.assertLessEqual(width, w * 0.92)
+                    self.assertLessEqual(height, h * 0.92)
+                    if preset[0] <= w * 0.92 and preset[1] <= h * 0.92:
+                        self.assertEqual((width, height), preset)
+                    else:
+                        self.assertAlmostEqual(max(width / w, height / h), 0.92, delta=0.002)
+                    self.assertAlmostEqual(width / height, preset[0] / preset[1], delta=0.005)
+
+    def test_canvas_is_centered_and_mouse_ignores_margins(self):
+        for size, expected, margin in (
+                ((1500, 700), (190, 0, 1120, 700), (189, 350)),
+                ((560, 900), (0, 275, 560, 350), (280, 625)),
+                ((2240, 1400), (0, 0, 2240, 1400), (2240, 700))):
+            with self.subTest(size=size):
+                rect = self.gui._canvas_rect(size)
+                self.assertEqual(tuple(rect), expected)
+                self.assertEqual(self.gui._map_display_point(rect.topleft, size), (0, 0))
+                self.assertEqual(self.gui._map_display_point(rect.center, size), (560, 350))
+                self.assertEqual(self.gui._map_display_point(margin, size), (-1, -1))
 
     def test_windows_dpi_awareness_tries_per_monitor_api(self):
         from types import SimpleNamespace
@@ -788,26 +803,41 @@ class TestGuiKeyboard(unittest.TestCase):
             session.perform_action("redo", now=1000)
         self.assertEqual(session.state, SOLVED)
 
-    def test_event_loop_routes_only_left_mouse_clicks(self):
-        from unittest.mock import Mock, patch
+    def _window_click(self, logical, size, button=1):
+        """Map a logical button target to a physical pixel, rounding up."""
+        from math import ceil
+        rect = self.gui._canvas_rect(size)
+        width, height = self.gui.WINDOW_SIZE
+        point = (rect.x + ceil(logical[0] * rect.width / width),
+                 rect.y + ceil(logical[1] * rect.height / height))
+        return self.pygame.event.Event(self.pygame.MOUSEBUTTONDOWN, button=button, pos=point)
+
+    def _run_window_events(self, session, events, desktop=(1920, 1080)):
         from types import SimpleNamespace
+        from unittest.mock import patch
         pg = self.pygame
-        position = self.gui._button_rects()["hint"].center
-        events = [pg.event.Event(pg.MOUSEBUTTONDOWN, button=3, pos=position),
-                  pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=position),
-                  pg.event.Event(pg.QUIT)]
-        session = Mock()
+        info = SimpleNamespace(current_w=desktop[0], current_h=desktop[1])
+
+        def make_window(size, flags):
+            return pg.Surface(desktop if flags & pg.FULLSCREEN else size)
+
         with patch.object(self.gui, "_enable_windows_dpi_awareness"), \
                 patch.object(pg, "init"), patch.object(pg, "quit"), \
-                patch.object(pg.display, "set_mode"), \
-                patch.object(pg.display, "Info", return_value=SimpleNamespace(
-                    current_w=1600, current_h=900)), \
+                patch.object(pg.display, "set_mode", side_effect=make_window) as set_mode, \
+                patch.object(pg.display, "Info", return_value=info), \
                 patch.object(pg.display, "set_caption"), \
                 patch.object(pg.time, "Clock"), \
-                patch.object(pg.mouse, "get_pos", return_value=(0, 0)), \
-                patch.object(pg.event, "get", return_value=events), \
+                patch.object(pg.event, "get", return_value=events + [pg.event.Event(pg.QUIT)]), \
                 patch.object(self.gui, "_GuiSession", return_value=session):
             self.gui.main()
+        return [call.args for call in set_mode.call_args_list]
+
+    def test_event_loop_routes_only_left_mouse_clicks(self):
+        from unittest.mock import Mock
+        position = self.gui._button_rects()["hint"].center
+        session = Mock()
+        self._run_window_events(session, [self._window_click(position, (1240, 780), button=3),
+                                          self._window_click(position, (1240, 780))])
         session.handle_click.assert_called_once_with(position)
         session.close.assert_called_once_with()
 
@@ -819,25 +849,85 @@ class TestGuiKeyboard(unittest.TestCase):
         display_info = SimpleNamespace(current_w=800, current_h=500)
         viewport = self.gui._viewport_size(display_info)
         logical_exit = self.gui._button_rects()["exit"].center
-        exit_position = (round(logical_exit[0] * viewport[0] / self.gui.WINDOW_SIZE[0]),
-                         round(logical_exit[1] * viewport[1] / self.gui.WINDOW_SIZE[1]))
-        events = [pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=exit_position),
-                  self.key(pg.K_f)]
-        with patch.object(self.gui, "_enable_windows_dpi_awareness"), \
-                patch.object(pg, "init"), patch.object(pg, "quit"), \
-                patch.object(pg.display, "set_mode"), \
-                patch.object(pg.display, "Info", return_value=display_info), \
-                patch.object(pg.display, "set_caption"), \
-                patch.object(pg.display, "flip"), \
-                patch.object(pg.time, "Clock"), \
-                patch.object(pg.event, "get", return_value=events), \
-                patch.object(pg.mouse, "get_pos", return_value=(0, 0)), \
-                patch.object(self.gui, "_GuiSession", return_value=session), \
-                patch.object(session, "close", wraps=session.close) as close:
-            self.gui.main()
+        events = [self._window_click(logical_exit, viewport), self.key(pg.K_f)]
+        with patch.object(session, "close", wraps=session.close) as close:
+            self._run_window_events(session, events, desktop=(800, 500))
         self.assertTrue(session.exit_requested)
         self.assertEqual(session.state, SOLVED)
         close.assert_called_once_with()
+
+    def test_videoresize_remaps_clicks_and_f11_restores_dragged_size(self):
+        pg = self.pygame
+        session = self.gui._GuiSession()
+        dragged = (1500, 700)
+        view = self.gui._button_rects()["view"].center
+        events = [self.key(pg.K_r),
+                  pg.event.Event(pg.VIDEORESIZE, size=dragged, w=1500, h=700),
+                  self._window_click(view, dragged),
+                  self.key(pg.K_F11), self.key(pg.K_F11, repeat=True),
+                  self.key(pg.K_F11)]
+        modes = self._run_window_events(session, events)
+        self.assertEqual(modes, [((1240, 780), pg.RESIZABLE),
+                                 ((0, 0), pg.FULLSCREEN),
+                                 (dragged, pg.RESIZABLE)])
+        self.assertEqual(session.view_mode, "3D Isometric")
+        self.assertEqual(session.state, apply(SOLVED, "R"))
+        self.assertEqual(session.history.done, ["R"])
+
+    def test_size_pill_switches_directly_to_each_preset_and_leaves_fullscreen(self):
+        pg = self.pygame
+        session = self.gui._GuiSession()
+        buttons = self.gui._size_rects()
+        self.assertEqual(set(buttons), {"S", "M", "L"})
+        events = [self.key(pg.K_F11),
+                  self._window_click(buttons["S"].center, (1920, 1080)),
+                  self._window_click(buttons["L"].center, (1060, 680)),
+                  self._window_click(buttons["M"].center, (1440, 900))]
+        modes = self._run_window_events(session, events)
+        self.assertEqual(modes, [((1240, 780), pg.RESIZABLE),
+                                 ((0, 0), pg.FULLSCREEN),
+                                 ((1060, 680), pg.RESIZABLE),
+                                 ((1440, 900), pg.RESIZABLE),
+                                 ((1240, 780), pg.RESIZABLE)])
+
+    def test_fullscreen_button_restores_size_if_driver_lingers_at_desktop_size(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        pg = self.pygame
+        info = SimpleNamespace(current_w=1920, current_h=1080)
+        medium = pg.Surface((1240, 780))
+        desktop = pg.Surface((1920, 1080))
+        session = self.gui._GuiSession()
+        with patch.object(pg.display, "Info", return_value=info), \
+                patch.object(pg.display, "set_mode", side_effect=[medium, desktop,
+                                                                  desktop, medium]):
+            window = self.gui._Window()
+            for expected in (True, False):
+                click = self._window_click(self.gui._FULLSCREEN_BUTTON.center, window.size)
+                window.handle_click(click.pos, session)
+                self.assertEqual(window.fullscreen, expected)
+        self.assertEqual(window.surface.get_size(), (1240, 780))
+
+    def test_resized_surface_centers_scaled_scene_and_clears_old_margins(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        pg = self.pygame
+        info = SimpleNamespace(current_w=1920, current_h=1080)
+        surface = pg.Surface((900, 350))
+        canvas = pg.Surface(self.gui.WINDOW_SIZE)
+        canvas.fill((255, 0, 0))
+        with patch.object(pg.display, "Info", return_value=info), \
+                patch.object(pg.display, "set_mode", return_value=surface), \
+                patch.object(pg.display, "flip"), \
+                patch.object(pg.mouse, "get_pos", return_value=(450, 175)), \
+                patch.object(self.gui, "_draw_scene") as draw:
+            window = self.gui._Window()
+            window.draw(canvas, self.gui._GuiSession())
+        self.assertEqual(draw.call_args.args[2], (560, 350))
+        for x in (0, 169, 730, 899):
+            self.assertEqual(surface.get_at((x, 175))[:3], self.gui.BACKGROUND)
+        for x in (170, 450, 729):
+            self.assertEqual(surface.get_at((x, 175))[:3], (255, 0, 0))
 
     def test_pause_speed_and_stop_preserve_applied_playback_history(self):
         from concurrent.futures import Future

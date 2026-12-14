@@ -3,6 +3,7 @@
 U/R/F turn clockwise, Shift reverses a turn, and 1/2/3 (or Alt+U/R/F)
 make half turns. Ctrl+Z/Ctrl+Y undo/redo; Space scrambles; Esc resets.
 V switches views, Q exits, and Enter solves with the selected algorithm.
+Drag the window edges, pick a size in the header, or press F11 for fullscreen.
 Request a hint or play a solution without blocking the UI.
 
 Run from the project root: python -m src.gui.main
@@ -29,7 +30,8 @@ from src.cube import (
 from src.solvers import SOLVERS
 
 
-WINDOW_SIZE = (1120, 700)
+WINDOW_SIZE = (1120, 700)  # Logical coordinates shared by rendering and input.
+_WINDOW_PRESETS = {"S": (1060, 680), "M": (1240, 780), "L": (1440, 900)}
 BACKGROUND = (243, 245, 249)
 STICKER_SIZE = 52
 GAP = 6
@@ -94,19 +96,32 @@ def _solver_names():
     return names
 
 
-def _viewport_size(display_info, logical_size=WINDOW_SIZE, max_fraction=0.88):
-    """Fit the logical canvas inside 88% of the detected desktop dimensions."""
-    desktop_width = max(1, int(getattr(display_info, "current_w", 0) or logical_size[0]))
-    desktop_height = max(1, int(getattr(display_info, "current_h", 0) or logical_size[1]))
-    scale = min(1.0, max_fraction * desktop_width / logical_size[0],
-                max_fraction * desktop_height / logical_size[1])
-    return max(1, round(logical_size[0] * scale)), max(1, round(logical_size[1] * scale))
+def _viewport_size(display_info, requested_size=_WINDOW_PRESETS["M"]):
+    """Cap presets at 92% of the desktop. User-driven resizes have no cap."""
+    width, height = requested_size
+    max_w = max(1, int((display_info.current_w or width) * 0.92))
+    max_h = max(1, int((display_info.current_h or height) * 0.92))
+    scale = min(1.0, max_w / width, max_h / height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def _map_display_point(position, viewport_size, logical_size=WINDOW_SIZE):
-    """Map physical window coordinates back onto the fixed logical canvas."""
-    return (round(position[0] * logical_size[0] / viewport_size[0]),
-            round(position[1] * logical_size[1] / viewport_size[1]))
+def _canvas_rect(window_size):
+    """Fit the entire scene in the window and center any unused space."""
+    width, height = window_size
+    scale = min(width / WINDOW_SIZE[0], height / WINDOW_SIZE[1])
+    rect = pygame.Rect(0, 0, max(1, round(WINDOW_SIZE[0] * scale)),
+                       max(1, round(WINDOW_SIZE[1] * scale)))
+    rect.center = width // 2, height // 2
+    return rect
+
+
+def _map_display_point(position, window_size):
+    """Undo both the centering offset and the scale for hover and clicks."""
+    rect = _canvas_rect(window_size)
+    if not rect.collidepoint(position):
+        return -1, -1
+    return ((position[0] - rect.x) * WINDOW_SIZE[0] // rect.width,
+            (position[1] - rect.y) * WINDOW_SIZE[1] // rect.height)
 
 
 def _enable_windows_dpi_awareness():
@@ -813,7 +828,16 @@ def _draw_isometric_cube(screen, state):
         _draw_mini_reference(screen, facelets, face, center_x, 407)
 
 
-def _draw_header(screen, mouse_position):
+_SIZE_PILL = pygame.Rect(820, 20, 176, 36)
+_FULLSCREEN_BUTTON = pygame.Rect(670, 20, 136, 36)
+
+
+def _size_rects():
+    return {label: pygame.Rect(_SIZE_PILL.x + 54 + 39 * i, _SIZE_PILL.y, 39, 36)
+            for i, label in enumerate(_WINDOW_PRESETS)}
+
+
+def _draw_header(screen, mouse_position, preset="M", fullscreen=False):
     for row in range(2):
         for col in range(2):
             color = _ACCENT if row == col else (160, 162, 238)
@@ -822,6 +846,20 @@ def _draw_header(screen, mouse_position):
     _text(screen, "Pocket Cube", (72, 12), size=27, bold=True)
     _text(screen, "2 x 2  /  CUBE STUDIO", (74, 48), size=10,
           color=_MUTED, bold=True)
+    _draw_button(screen, "Windowed" if fullscreen else "Fullscreen", "F11",
+                 _FULLSCREEN_BUTTON, True, _FULLSCREEN_BUTTON.collidepoint(mouse_position))
+    pygame.draw.rect(screen, (249, 250, 253), _SIZE_PILL, border_radius=18)
+    pygame.draw.rect(screen, (217, 217, 244), _SIZE_PILL, width=1, border_radius=18)
+    _text(screen, "Size:", (_SIZE_PILL.x + 14, 27), size=13, bold=True)
+    for label, segment in _size_rects().items():
+        selected = label == preset and not fullscreen
+        if selected or segment.collidepoint(mouse_position):
+            pygame.draw.rect(screen, _ACCENT if selected else (235, 234, 254),
+                             segment.inflate(-5, -6), border_radius=15)
+        if label != "S":
+            pygame.draw.line(screen, (217, 217, 244), (segment.x, 31), (segment.x, 45))
+        glyph = _font(13, True).render(label, True, (255, 255, 255) if selected else _INK)
+        screen.blit(glyph, glyph.get_rect(center=segment.center))
     rect = _button_rects()["exit"]
     _draw_button(screen, "Exit", "Q", rect, True, rect.collidepoint(mouse_position))
     pygame.draw.line(screen, _LINE, (28, 80), (1092, 80), width=1)
@@ -1069,11 +1107,11 @@ def _draw_journal(screen, session):
         x += 48
 
 
-def _draw_scene(screen, session, mouse_position=None):
+def _draw_scene(screen, session, mouse_position=None, preset="M", fullscreen=False):
     if mouse_position is None:
         mouse_position = pygame.mouse.get_pos()
     screen.fill(BACKGROUND)
-    _draw_header(screen, mouse_position)
+    _draw_header(screen, mouse_position, preset, fullscreen)
     _draw_arena(screen, session, mouse_position)
     _draw_controls(screen, session, mouse_position)
     _draw_telemetry(screen, session)
@@ -1082,14 +1120,70 @@ def _draw_scene(screen, session, mouse_position=None):
     _draw_leaderboard(screen, session)
 
 
+class _Window:
+    """Keep display changes separate from the active cube session."""
+
+    def __init__(self):
+        desktop = pygame.display.Info()
+        self.presets = {key: _viewport_size(desktop, size)
+                        for key, size in _WINDOW_PRESETS.items()}
+        self.fullscreen = False
+        self.set_windowed(self.presets["M"])
+
+    def set_windowed(self, size):
+        self.surface = pygame.display.set_mode(size, pygame.RESIZABLE)
+        # Some SDL drivers exit fullscreen at desktop size on the first call.
+        if self.fullscreen and self.surface.get_size() != size:
+            self.surface = pygame.display.set_mode(size, pygame.RESIZABLE)
+        self.fullscreen = False
+        self.size = size
+
+    def toggle_fullscreen(self):
+        if self.fullscreen:
+            self.set_windowed(self.restore_size)
+        else:
+            self.restore_size = self.size
+            self.surface = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            self.fullscreen = True
+            self.size = self.surface.get_size()
+
+    def handle_click(self, position, session):
+        logical = _map_display_point(position, self.size)
+        if _FULLSCREEN_BUTTON.collidepoint(logical):
+            self.toggle_fullscreen()
+            return
+        for key, rect in _size_rects().items():
+            if rect.collidepoint(logical):
+                self.set_windowed(self.presets[key])
+                return
+        if logical != (-1, -1):
+            session.handle_click(logical)
+
+    def draw(self, screen, session):
+        # Pygame 2 resizes the display surface automatically, including maximize.
+        self.size = self.surface.get_size()
+        if min(self.size) <= 0:
+            return
+        preset = next((key for key, size in self.presets.items() if size == self.size), None)
+        mouse = _map_display_point(pygame.mouse.get_pos(), self.size)
+        _draw_scene(screen, session, mouse, preset, self.fullscreen)
+        target = _canvas_rect(self.size)
+        if target.size != self.size:
+            self.surface.fill(BACKGROUND)
+        if target.size == WINDOW_SIZE:
+            self.surface.blit(screen, target)
+        else:
+            pygame.transform.smoothscale(screen, target.size, self.surface.subsurface(target))
+        pygame.display.flip()
+
+
 def main():
-    """Run a compact, DPI-aware window while drawing on the logical canvas."""
+    """Run a resizable, DPI-aware window while drawing on the logical canvas."""
     _enable_windows_dpi_awareness()
     pygame.init()
     session = _GuiSession()
     try:
-        viewport_size = _viewport_size(pygame.display.Info())
-        window = pygame.display.set_mode(viewport_size)
+        window = _Window()
         screen = pygame.Surface(WINDOW_SIZE)
         pygame.display.set_caption("Pocket Cube | 2x2 AI Solver")
         clock = pygame.time.Clock()
@@ -1099,25 +1193,24 @@ def main():
                 if event.type == pygame.QUIT:
                     running = False
                     break
-                if event.type == pygame.KEYDOWN:
-                    session.handle_key(event)
+                if event.type == pygame.VIDEORESIZE:
+                    if not window.fullscreen and min(event.size) > 0:
+                        window.size = event.size
+                elif event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_F11:
+                        if not getattr(event, "repeat", False):
+                            window.toggle_fullscreen()
+                    else:
+                        session.handle_key(event)
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    logical_position = _map_display_point(event.pos, viewport_size)
-                    session.handle_click(logical_position)
+                    window.handle_click(event.pos, session)
                 if getattr(session, "exit_requested", False) is True:
                     running = False
                     break
             if not running:
                 break
             session.update(pygame.time.get_ticks())
-            mouse_position = _map_display_point(pygame.mouse.get_pos(), viewport_size)
-            _draw_scene(screen, session, mouse_position)
-            if window is not None:
-                if viewport_size == WINDOW_SIZE:
-                    window.blit(screen, (0, 0))
-                else:
-                    pygame.transform.smoothscale(screen, viewport_size, window)
-            pygame.display.flip()
+            window.draw(screen, session)
             clock.tick(60)
     finally:
         session.close()
