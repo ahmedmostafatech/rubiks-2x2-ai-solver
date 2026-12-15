@@ -1,52 +1,50 @@
+"""The 2x2 cube: immutable corner states, face turns, scrambles and stickers.
+
+Owner: Member 1 (Ahmed Mostafa).
+
+State = (cp, co), with eight entries in each tuple. Slots are ordered
+URF, UFL, ULB, UBR, DFR, DLF, DBL, DRB. DBL (index 6) stays fixed because
+none of U, R or F touches it. Clockwise means viewed from outside that face.
+
+For each slot, co is the index of its cubie's U/D sticker in the ordered
+corner-face triple below. Twists add modulo 3; their sum stays 0 modulo 3.
+The move API expects valid states and one of the nine MOVE_NAMES.
 """
-cube.py  --  the cube itself (state + moves + scramble)
-Owner: Member 1 (Ahmed)
 
-This is the file EVERYONE imports from, so the names in here are our "contract".
-Right now most functions are STUBS (fake versions) so you can start coding
-without waiting for me. Anything marked "# STUB" will be replaced by the real
-thing, but the names and the return types will NOT change.
+import random
 
-Quick rule: if you need something from the cube and it's not here, tell me
-instead of writing your own version.
-"""
 
-# ---------------------------------------------------------------------------
-# 1) The state
-# ---------------------------------------------------------------------------
-# A state is a pair (cp, co):
-#   cp = corner permutation -> which cubie sits in each of the 8 slots
-#   co = corner orientation -> how twisted each cubie is (0, 1 or 2)
-# We keep one cubie fixed in place, so we only ever need the U, R and F faces.
-# The slots are numbered: URF=0, UFL=1, ULB=2, UBR=3, DFR=4, DLF=5, DBL=6, DRB=7
 SOLVED = (tuple(range(8)), (0,) * 8)
 
-# A fake scrambled state so the GUI has something different from SOLVED to show.
-# (Just a made-up one, it's not a "real" scramble.)
+# Retained for compatibility with callers of the original scaffold.
 _FAKE_SCRAMBLED = ((1, 0, 2, 3, 4, 5, 6, 7), (1, 2, 0, 0, 0, 0, 0, 0))
+# The unfinished solvers still import this demonstration sequence.
+FAKE_SOLUTION = ["R", "U", "R'", "U'"]
 
-
-# ---------------------------------------------------------------------------
-# 2) The moves
-# ---------------------------------------------------------------------------
-# 9 moves in total: a quarter turn, a half turn (2) and a reverse turn (')
-# for each of the three faces. Example: R = right face clockwise, R' = back.
 MOVE_NAMES = ["U", "U2", "U'", "R", "R2", "R'", "F", "F2", "F'"]
 
-# MOVES maps a move name to its table (how it shuffles the cubies).
-# STUB: the real tables come from me. For now they're empty on purpose.
-MOVES = {name: None for name in MOVE_NAMES}
+# Each table is (source_slots, twists): entry i describes destination slot i.
+# new_cp[i] = cp[source_slots[i]]
+# new_co[i] = (co[source_slots[i]] + twists[i]) % 3
+_QUARTER_TURNS = {
+    "U": ((3, 0, 1, 2, 4, 5, 6, 7), (0, 0, 0, 0, 0, 0, 0, 0)),
+    "R": ((4, 1, 2, 0, 7, 5, 6, 3), (2, 0, 0, 1, 1, 0, 0, 2)),
+    "F": ((1, 5, 2, 3, 0, 4, 6, 7), (1, 2, 0, 0, 2, 1, 0, 0)),
+}
 
-# A fixed fake solution. Every stub solver returns this, so the GUI can
-# practice animating "a solution" before the real solvers exist.
-FAKE_SOLUTION = ["R", "U", "R'", "U'"]
+# Compose each quarter turn one, two and three times. A third clockwise
+# quarter turn is the inverse. MOVES values are immutable (cp, co) tables.
+MOVES = {}
+for _face, (_sources, _twists) in _QUARTER_TURNS.items():
+    _cp, _co = SOLVED
+    for _suffix in ("", "2", "'"):
+        _cp = tuple(_cp[_sources[i]] for i in range(8))
+        _co = tuple((_co[_sources[i]] + _twists[i]) % 3 for i in range(8))
+        MOVES[_face + _suffix] = (_cp, _co)
 
 
 def inv(move):
-    """Return the opposite move: R -> R', R' -> R, R2 -> R2.
-
-    This one is already REAL (it's easy), so you can use it right away.
-    """
+    """Return the inverse move name: R -> R', R' -> R, R2 -> R2."""
     if move.endswith("'"):
         return move[0]
     if move.endswith("2"):
@@ -55,54 +53,82 @@ def inv(move):
 
 
 def apply(state, move):
-    """Apply one move (like "R" or "U2") and return the NEW state.
+    """Return the state after a face turn, without modifying the input.
 
-    It must never change the state you pass in, it always gives back a new one.
-    STUB: right now it returns the same state, so nothing visually changes.
+    Inputs must follow the corner convention above. An unknown move name
+    raises KeyError. The returned pair of tuples is hashable for search.
     """
-    return state
+    cp, co = state
+    sources, twists = MOVES[move]
+    new_cp = tuple(cp[source] for source in sources)
+    new_co = tuple((co[source] + twist) % 3
+                   for source, twist in zip(sources, twists))
+    return new_cp, new_co
 
 
 def is_solved(state):
-    """True if the cube is solved. Already REAL."""
+    """Return True exactly when state equals the fixed-frame solved state."""
     return state == SOLVED
 
 
-# ---------------------------------------------------------------------------
-# 3) Scramble
-# ---------------------------------------------------------------------------
 def scramble(n):
-    """Mix the cube with n random moves.
+    """Return (state, moves) after n random moves starting at SOLVED.
 
-    Returns a pair: (state, list_of_moves_used)
-    STUB: ignores randomness, returns the same fake state and a fixed list
-    of n moves, so your tests are predictable.
+    Adjacent moves always use different faces. This is a random walk, not a
+    uniform sample of states, and n is not necessarily the shortest distance.
+    Zero returns (SOLVED, []). Negative n raises ValueError; non-integer n
+    (including bool) raises TypeError.
     """
-    fake_sequence = ["R", "U", "F", "R'", "U2", "F'", "R2", "U'", "F2"]
-    moves = [fake_sequence[i % len(fake_sequence)] for i in range(n)]
-    return _FAKE_SCRAMBLED, moves
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise TypeError("n must be an integer")
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    state = SOLVED
+    moves = []
+    for _ in range(n):
+        choices = [move for move in MOVE_NAMES
+                   if not moves or move[0] != moves[-1][0]]
+        move = random.choice(choices)
+        state = apply(state, move)
+        moves.append(move)
+    return state, moves
 
 
-# ---------------------------------------------------------------------------
-# 4) Drawing helper (this one is mainly for the GUI person)
-# ---------------------------------------------------------------------------
-# Colors by face letter: U=white, R=red, F=green, D=yellow, L=orange, B=blue
 FACE_ORDER = ["U", "R", "F", "D", "L", "B"]
 COLOR_OF_FACE = {"U": "W", "R": "R", "F": "G", "D": "Y", "L": "O", "B": "B"}
 
+# Row-major sticker indices in face order U, R, F, D, L, B.
+# Each triple starts with the U/D face, then follows the corner's handedness.
+# Reading B and D from outside matters: they are not mirrored front faces.
+_CORNER_FACELETS = (
+    (3, 4, 9),     # URF: U, R, F
+    (2, 8, 17),    # UFL: U, F, L
+    (0, 16, 21),   # ULB: U, L, B
+    (1, 20, 5),    # UBR: U, B, R
+    (13, 11, 6),   # DFR: D, F, R
+    (12, 19, 10),  # DLF: D, L, F
+    (14, 23, 18),  # DBL: D, B, L
+    (15, 7, 22),   # DRB: D, R, B
+)
+_CORNER_COLORS = tuple(
+    tuple(COLOR_OF_FACE[face] for face in faces)
+    for faces in ("URF", "UFL", "ULB", "UBR", "DFR", "DLF", "DBL", "DRB")
+)
+
 
 def get_facelets(state):
-    """Turn a state into 24 sticker colors, ready to draw.
+    """Return 24 sticker colors for a valid corner state.
 
-    Returns a list of 24 letters. Every face has 4 stickers, in this order:
-    U, R, F, D, L, B  ->  so sticker number = face_index * 4 + position (0..3).
-    Position goes row by row inside the face:  0 1
-                                               2 3
-    Letters: W=white, R=red, G=green, Y=yellow, O=orange, B=blue.
-
-    STUB: always returns the solved colors, whatever the state is.
+    Faces are U, R, F, D, L, B; each face uses row-major positions 0 1 / 2 3.
+    Sticker index = face_index * 4 + position. Colors are W, R, G, Y, O, B.
+    Orientation rotates a cubie's three colors within its destination triple.
     """
-    colors = []
-    for face in FACE_ORDER:
-        colors += [COLOR_OF_FACE[face]] * 4
-    return colors
+    cp, co = state
+    facelets = [""] * 24
+    for slot in range(8):
+        cubie = cp[slot]
+        twist = co[slot]
+        for sticker in range(3):
+            index = _CORNER_FACELETS[slot][(sticker + twist) % 3]
+            facelets[index] = _CORNER_COLORS[cubie][sticker]
+    return facelets

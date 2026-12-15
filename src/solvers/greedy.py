@@ -1,45 +1,64 @@
-"""
-greedy.py  --  Greedy Best-First Search
-Owner: Member 3
+"""Budgeted Greedy Best-First Search for the fixed-corner 2x2 cube."""
 
-Your algorithm! The idea is super simple:
-  - Look at the cube, try every move, and look at the new states.
-  - Pick the state that LOOKS closest to solved and continue from there.
-"Looks closest" = our own heuristic: how many corner cubies are NOT in the
-right place (fewer = better).
+import heapq
+from itertools import count
 
-Why it's cool for the project: it's fast, but it does NOT guarantee the
-shortest solution, and sometimes it gets stuck. We'll show that in the
-comparison against BFS / IDA*, and it's a classic oral question:
-"why isn't greedy optimal?"
-
-Tips:
-  - Use a priority queue (heapq) ordered by the heuristic value.
-  - Keep a `visited` set so you don't loop forever.
-  - Add a max_nodes limit so the program never hangs.
-
-STUB for now: returns a fixed fake answer. Replace the body, keep the signature.
-"""
-from src.cube import SOLVED, FAKE_SOLUTION
+from src.cube import MOVE_NAMES, apply, is_solved
+from src.solvers.heuristics import h as pattern_distance
 
 
 def misplaced_corners(state):
-    """Heuristic: number of corner cubies that are not in their solved slot.
+    """Count each movable corner with a wrong position or twist once."""
+    cp, co = state
+    # DBL (slot 6) is fixed. One turn moves four corners at once, so this
+    # heuristic is non-admissible: after R it scores 4, yet R' solves in 1.
+    return sum(cp[i] != i or co[i] != 0 for i in (0, 1, 2, 3, 4, 5, 7))
 
-    TODO (Member 3): implement this. It should return 0 for SOLVED.
-    STUB: always returns 0.
-    """
-    return 0
+
+misplaced_cubies = misplaced_corners
+
+
+def _score(state):
+    """Use the cached orientation/permutation estimate to narrow plateaus."""
+    # Many states tie at six or seven misplaced corners. The two estimates
+    # overlap, so their sum is a ranking signal, not a lower bound on moves.
+    return misplaced_corners(state) + pattern_distance(state)
 
 
 def solve(state, max_nodes=50000):
-    """Solve the cube with Greedy Best-First Search.
+    """Return (moves, nodes_expanded), counting each pop including the goal.
 
-    Same return format as every solver: (list_of_moves, nodes_expanded)
-    If it can't find a solution before max_nodes, return ([], nodes_expanded).
+    Ranking by h alone can solve shallow scrambles quickly. Ignoring path
+    cost can lead to longer solutions or exhaust the budget on a plateau.
+    An empty path for an unsolved input means the search did not succeed.
     """
-    if state == SOLVED:
+    if is_solved(state):
         return [], 1
-    # STUB: fake solution, and a longer one than the others to show greedy
-    # isn't optimal (remove this when you write the real thing)
-    return list(FAKE_SOLUTION) + ["F", "F'"], 80
+    if max_nodes <= 0:
+        return [], 0
+
+    # Equal scores come out in insertion order, independent of state or path.
+    order = count()
+    frontier = [(_score(state), next(order), state, [])]
+    visited = {state}
+    nodes_expanded = 0
+
+    while frontier:
+        _, _, current, path = heapq.heappop(frontier)
+        nodes_expanded += 1
+        if is_solved(current):
+            return path, nodes_expanded
+        if nodes_expanded >= max_nodes:
+            break
+
+        for move in MOVE_NAMES:
+            # Two consecutive turns of one face combine into at most one.
+            if path and move[0] == path[-1][0]:
+                continue
+            child = apply(current, move)
+            if child in visited:
+                continue
+            visited.add(child)
+            heapq.heappush(frontier, (_score(child), next(order), child, path + [move]))
+
+    return [], nodes_expanded

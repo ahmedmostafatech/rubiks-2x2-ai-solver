@@ -1,100 +1,191 @@
-"""
-features.py  --  the fun game stuff (counter, timer, undo/redo, leaderboard)
-Owner: Member 3
+"""Player statistics, reversible moves and local high scores for the 2x2 cube."""
 
-None of this needs the solvers, only the cube. So you can start here on day 1.
-Each class is a small box with a few methods. The GUI person (Member 2) will
-call these, so keep the method names as they are.
+import csv
+from math import isfinite
+import os
+from pathlib import Path
+import tempfile
+import time
 
-Everything below is a STUB that returns fixed values. Replace the bodies one
-by one and keep the names. Start with MoveCounter, it's the easiest.
-"""
+from src.cube import MOVE_NAMES, inv
 
 
 class MoveCounter:
-    """Counts how many moves the player has made."""
+    """Count player turns, including half turns as one move each."""
 
     def __init__(self):
         self.count = 0
 
+    def increment(self):
+        self.count += 1
+
     def add(self):
-        """Call this every time the player makes a move."""
-        pass  # TODO: increase self.count
+        """Preserve the original counter API."""
+        self.increment()
+
+    def decrement(self):
+        self.count = max(0, self.count - 1)
 
     def reset(self):
-        """Back to zero (new game / new scramble)."""
-        pass  # TODO
+        self.count = 0
 
 
 class GameTimer:
-    """A stopwatch that starts on the player's first move."""
+    """Stopwatch in seconds. Start resumes a stopped timer until reset."""
+
+    def __init__(self):
+        self.reset()
 
     def start(self):
-        """Start counting (does nothing if it's already running)."""
-        pass  # TODO (hint: time.time())
+        if self._started_at is None:
+            self._started_at = time.perf_counter()
 
     def stop(self):
-        """Stop counting, e.g. when the cube gets solved."""
-        pass  # TODO
+        if self._started_at is not None:
+            self._total = self.elapsed()
+            self._started_at = None
 
     def reset(self):
-        """Back to zero."""
-        pass  # TODO
+        self._total = 0.0
+        self._started_at = None
 
     def elapsed(self):
-        """Seconds passed so far, as a float.
-
-        STUB: always 0.0
-        """
-        return 0.0
+        if self._started_at is None:
+            return self._total
+        return self._total + (time.perf_counter() - self._started_at)
 
 
 class MoveHistory:
-    """Remembers the player's moves so we can undo and redo them.
+    """Track original turns in two stacks. The caller applies returned moves."""
 
-    Idea: keep two lists, one for 'done' moves and one for 'undone' moves.
-    Undo = take the last done move and apply its inverse (see cube.inv).
-    A new move after an undo clears the redo list.
-    """
+    def __init__(self):
+        self.moves = []
+        self._undone = []
 
     def push(self, move):
-        """Record a new move the player just made."""
-        pass  # TODO
+        if move not in MOVE_NAMES:
+            raise ValueError(f"Unknown cube move: {move!r}")
+        self.moves.append(move)
+        self._undone.clear()
 
     def undo(self):
-        """Return the move to apply to go back one step, or None if nothing to undo.
-
-        STUB: always None
-        """
-        return None
+        if not self.can_undo():
+            return None
+        move = self.moves.pop()
+        self._undone.append(move)
+        return inv(move)
 
     def redo(self):
-        """Return the move to re-apply, or None if nothing to redo.
-
-        STUB: always None
-        """
-        return None
+        if not self.can_redo():
+            return None
+        move = self._undone.pop()
+        self.moves.append(move)
+        return move
 
     def can_undo(self):
-        return False  # STUB
+        return bool(self.moves)
 
     def can_redo(self):
-        return False  # STUB
+        return bool(self._undone)
+
+    def clear(self):
+        self.moves.clear()
+        self._undone.clear()
 
 
 class Leaderboard:
-    """Saves the best times in a small text file (data/leaderboard.txt)."""
+    """Keep the five fastest manual solves in the GUI's name,seconds CSV format."""
+
+    LIMIT = 5
 
     def __init__(self, path="data/leaderboard.txt"):
-        self.path = path
+        self.path = Path(path)
+        self.error = None
 
-    def add_score(self, name, seconds):
-        """Add a result and keep only the best 5. Save to the file."""
-        pass  # TODO
+    @staticmethod
+    def _parse(line):
+        """Read a CSV record or a legacy semicolon, tab or space-separated row."""
+        delimiter = next((sep for sep in (",", ";", "\t") if sep in line), None)
+        if delimiter:
+            name, value = next(csv.reader([line], delimiter=delimiter, strict=True))
+        else:
+            name, value = line.rsplit(None, 1)
+        name = " ".join(name.split())[:32]
+        seconds = float(value)
+        if name and isfinite(seconds) and seconds >= 0:
+            return name, seconds
+        return None
+
+    def get_top(self, limit=5):
+        """Return (name, seconds) pairs, keeping insertion order for ties."""
+        self.error = None
+        try:
+            lines = self.path.read_text(encoding="utf-8-sig").splitlines()
+        except FileNotFoundError:
+            return []
+        except (OSError, UnicodeError):
+            self.error = "Records could not be read."
+            return []
+
+        rows = []
+        for line in lines:
+            try:
+                row = self._parse(line)
+            except (ValueError, csv.Error):
+                continue
+            if row is not None:
+                rows.append(row)
+        rows.sort(key=lambda row: row[1])
+        return rows[:max(0, min(limit, self.LIMIT))]
 
     def top(self):
-        """Return the best results as a list of (name, seconds), best first.
+        return self.get_top()
 
-        STUB: fixed fake list so the GUI can already draw a table.
-        """
-        return [("Player1", 42.0), ("Player2", 55.5), ("Player3", 61.2)]
+    def add_entry(self, name, seconds):
+        """Save a result and return whether the file was updated successfully."""
+        self.error = None
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            return False
+        try:
+            seconds = float(seconds)
+        except OverflowError:
+            return False
+        if not isfinite(seconds) or seconds < 0:
+            return False
+        name = " ".join(str(name).split())[:32] or "Player"
+        rows = self.get_top()
+        if self.error:
+            return False
+        rows.append((name, seconds))
+        rows.sort(key=lambda row: row[1])
+        return self._save(rows[:self.LIMIT])
+
+    def add_score(self, name, seconds):
+        return self.add_entry(name, seconds)
+
+    def clear(self):
+        return self._save([])
+
+    def _save(self, rows):
+        """Replace the old file only after the complete new CSV has closed."""
+        temporary = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="", dir=self.path.parent,
+                prefix=".leaderboard-", suffix=".tmp", delete=False,
+            ) as output:
+                temporary = Path(output.name)
+                csv.writer(output).writerows(rows)
+            os.replace(temporary, self.path)
+            self.error = None
+            return True
+        except (OSError, UnicodeError, csv.Error):
+            self.error = "Score could not be saved."
+            return False
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
