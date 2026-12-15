@@ -847,15 +847,35 @@ class TestGuiKeyboard(unittest.TestCase):
         self.assertEqual(session.view_mode, "2D Net")
         self.assertEqual(session.state, original)
 
-    def test_algorithm_selector_offers_the_three_working_searches(self):
+    def test_algorithm_selector_cycles_through_all_registered_solvers(self):
         session = self.gui._GuiSession()
-        self.assertEqual(self.gui._solver_names(),
-                         ["IDA*", "BFS", "Bidirectional BFS"])
+        expected = ["IDA*", "BFS", "Bidirectional BFS", "Greedy"]
+        self.assertEqual(self.gui._solver_names(), expected)
         selected = [session.active_solver]
-        for _ in range(2):
+        for _ in range(len(expected)):
             session.handle_click(self.gui._button_rects()["solver"].center, now=0)
             selected.append(session.active_solver)
-        self.assertEqual(selected, ["IDA*", "BFS", "Bidirectional BFS"])
+        self.assertEqual(selected, expected + [expected[0]])
+
+    def test_greedy_selection_runs_real_search_and_plays_back_solution(self):
+        state = SOLVED
+        for move in "U2 F2 R2 F U2".split():
+            state = apply(state, move)
+        session = self.gui._GuiSession(state=state)
+        self.addCleanup(session.close)
+        buttons = self.gui._button_rects()
+        for _ in range(self.gui._solver_names().index("Greedy")):
+            session.handle_click(buttons["solver"].center, now=0)
+        session.handle_click(buttons["solve"].center, now=0)
+        session._job.future.result(timeout=5)
+        session.update(0)
+        self.assertEqual(session.result.solver, "Greedy")
+        self.assertEqual(len(session.solution_moves), 6)
+        for step in range(1, len(session.solution_moves) + 1):
+            session.update(step * self.gui._STEP_INTERVAL_MS)
+        self.assertEqual(session.state, SOLVED)
+        self.assertFalse(session.busy)
+        self.assertEqual(session.player_move_count, 0)
 
     def test_dbl_anchor_stickers_are_marked_in_net_and_mini_references(self):
         pg = self.pygame

@@ -5,7 +5,7 @@
 
 A 2x2 Rubik's Cube (Pocket Cube) game and solver built around classic **search algorithms**. Play the cube yourself, scramble it, or let the AI solve it with different algorithms and compare how they perform.
 
-**Current status: Member 1 algorithms are implemented.** The cube engine, BFS, Bidirectional BFS, orientation and permutation pattern databases, and IDA* produce real solutions. Cube and Member 1 solver correctness tests are active. Greedy, game features, and interactive GUI controls remain for Members 2 and 3; the all-solver correctness test stays skipped while Greedy is a stub. The benchmark uses the real Member 1 solvers, but its Greedy rows are still demonstration values.
+**Project Status: Complete & Integrated.** All four solvers (`IDA*`, `BFS`, `Bidirectional BFS`, and `Greedy Best-First`), the interactive Pygame GUI (`2D Net` & `3D Isometric` views), game features (`MoveCounter`, `GameTimer`, `MoveHistory` Undo/Redo, `Leaderboard`, `Time-Attack` mode), empirical benchmark (660 runs across 180 seeded scrambles), and all **90 unit tests (0 skipped)** are implemented and verified.
 
 ---
 
@@ -13,15 +13,16 @@ A 2x2 Rubik's Cube (Pocket Cube) game and solver built around classic **search a
 
 The 2x2 cube has **3,674,160** reachable states, which is small enough to run every search algorithm on the same problem and compare them fairly, but still a real challenge (a solution can need up to 11 moves in the half-turn metric).
 
-**Planned features**
+**Implemented features**
 
 - Scramble the cube with a chosen number of moves
-- Play manually with the keyboard
-- Solve mode: pick an algorithm and watch the solution step by step
-- Hint: show the next best move
-- Move counter, timer, undo/redo and a leaderboard
-- Benchmark: compare all algorithms (time, nodes expanded, solution length)
-- **Bonus / Optional:** Time-Attack mode
+- Play manually with the keyboard (`U, R, F`, `Shift` for inverse, `1/2/3` or `Alt` for half-turns)
+- Switch seamlessly between `2D Net` and `3D Isometric` views (`V` key or toggle button) with `DBL` fixed-anchor indicators
+- Solve mode: pick any of the 4 algorithms (`IDA*`, `BFS`, `Bidirectional BFS`, `Greedy`) and watch the solution step by step with Pause/Resume and 1x/2x speed
+- Hint (`H`): show the next best move
+- Move counter, timer, undo/redo (`Ctrl+Z`/`Ctrl+Y`), and Top-5 persistent leaderboard (`data/leaderboard.txt`)
+- Time-Attack mode (`T`): 60-second manual solve challenge
+- Benchmark: compare all 4 algorithms (wall time, nodes expanded, solution length, optimality) across 180 seeded scrambles
 
 ---
 
@@ -32,13 +33,13 @@ The 2x2 cube has **3,674,160** reachable states, which is small enough to run ev
 | BFS | Uninformed | Yes | Baseline, slow on deep scrambles |
 | Bidirectional BFS | Uninformed | Yes | Searches from the scramble and from the solved state until they meet |
 | IDA* | Informed | Yes | Low memory, uses pattern-database heuristics |
-| Greedy Best-First | Informed | No | Planned comparison algorithm; current implementation is a stub |
+| Greedy Best-First | Informed | No | Uses `misplaced_corners + max(h_orient, h_perm)` with a min-heap (`max_nodes=50000`) |
 
 **Heuristic (IDA\*)**: `h(s) = max(h_orientation, h_permutation)`. Each part solves a relaxed version of the problem, so it never overestimates the real cost (admissible), and the max of admissible heuristics is also admissible.
 
-**Planned Greedy heuristic**: number of corner cubies that are not in their correct place. Greedy ranks by `h` alone and does not guarantee a shortest path.
+**Greedy heuristic**: `score(s) = misplaced_corners(s) + max(h_orientation(s), h_permutation(s))`. Greedy ranks by `score(s)` alone (ignoring path cost `g`) and therefore does not guarantee a shortest path.
 
-All three implemented solvers optimize the **half-turn metric (HTM)**: `R`, `R2`, and `R'` each cost one move. Their same-face pruning is safe because two consecutive turns of one face combine into at most one HTM move. The two pattern databases contain `3**6 = 729` and `7! = 5040` distances; they are built lazily on the first heuristic call and cached.
+All four solvers respect the **half-turn metric (HTM)**: `R`, `R2`, and `R'` each cost one move, and all prune consecutive turns of the same face. The two pattern databases contain `3**6 = 729` and `7! = 5040` distances; they are built lazily on the first heuristic call and cached.
 
 ---
 
@@ -77,11 +78,12 @@ rubiks-2x2-ai-solver/
 │   └── benchmark.py         # Runs all solvers, writes CSV        (Member 3)
 ├── tests/                   # Unit tests                          (Member 3)
 ├── data/
-│   └── leaderboard.txt
-└── docs/                    # Screenshots, charts, final PDF
+│   ├── leaderboard.txt
+│   └── benchmark_results.csv
+└── docs/                    # Final report PDF, member reports, charts, study guides
 ```
 
-Study material: [Member 1 Algorithms Study Guide — Chapters 1–4](docs/Member1_Algorithms_Study_Guide.pdf), including the final comparison, report draft, and oral exam answers. [Member 1 report section](docs/Member1_Algorithms_Report.md) is ready to adapt into the final project report. The earlier [Team Project Guide](docs/Project_Overview_And_Team_Guide.pdf) records the original skeleton stage; this README describes the current implementation status.
+Documentation: [Final Project Report](docs/Final_Project_Report.pdf), [Member 1 Algorithms Report](docs/Member1_Algorithms_Report.md), [Member 2 GUI Report](docs/Member2_GUI_Report.md), and [Member 3 Features & Benchmark Report](docs/Member3_Features_Report.md).
 
 ---
 
@@ -112,7 +114,7 @@ Everyone codes against these names, so we can work in parallel.
 | Solver call | `solve(state)` returns `(moves_list, nodes_expanded)` |
 | Facelets (GUI) | A function that converts a state to 24 sticker colors for drawing |
 
-`src.solvers.SOLVERS` maps display names to these solver functions. Andrew's GUI can use it for the algorithm selector, and Ahmed Ali's benchmark already iterates over it. Member 1 implementations therefore integrate through the shared registry without edits to their files.
+`src.solvers.SOLVERS` maps display names (`IDA*`, `BFS`, `Bidirectional BFS`, `Greedy`) to these solver functions. Both the Pygame GUI and `src/benchmark.py` read directly from this shared registry.
 
 ---
 
@@ -169,23 +171,23 @@ python -m src.benchmark
 
 ## 8. Libraries
 
-- Python 3.10+
-- Pygame (GUI)
-- _(add any other library here as soon as it is used)_
+- Python 3.12 (compatible with 3.10+)
+- `pygame` 2.6.1 (GUI and benchmark chart rendering)
+- Python Standard Library (`collections`, `heapq`, `time`, `csv`, `unittest`, `ctypes`, `functools`, `random`, `threading`, `concurrent.futures`, `os`, `math`)
 
 ---
 
 ## 9. Input / Output Samples
 
-For the one-move scramble `R`, each implemented optimal solver returns `["R'"]` with solution length 1. Node counts and elapsed time depend on the algorithm's traversal and runtime; see Chapter 4 of the study guide for measured comparisons.
+For the one-move scramble `R`, each optimal solver (`BFS`, `Bidirectional BFS`, `IDA*`) returns `["R'"]` with solution length 1. For the 5-move scramble `U2 F2 R2 F U2`, the three optimal solvers return a 5-move optimal path (`U2 F' R2 F2 U2`), while `Greedy` finds a valid 6-move path (`U2 F U2 R2 F2 R2`). See `docs/Final_Project_Report.pdf` and `data/benchmark_results.csv` for full measured comparisons across 180 seeded scrambles.
 
 ---
 
 ## 10. Testing Results
 
-The automated suite checks move inverses and invariants, independent 3D sticker rotations, scramble replay, solver contracts, shallow optimal distances, pattern-database coverage and admissibility, and IDA* agreement with Bidirectional BFS. The all-solver solution check is deliberately skipped until Member 3 implements Greedy. Run the command above for the current pass/skip counts.
+The automated suite runs **90 unit tests with 0 skipped** (`python -m unittest discover -s tests`), covering move inverses and invariants, independent 3D sticker rotations, scramble replay, all 4 solver contracts, shallow optimal distances, pattern-database coverage and admissibility, IDA* agreement with Bidirectional BFS, Greedy suboptimality and node-limit behavior, game features (`MoveCounter`, `GameTimer`, `MoveHistory`, `Leaderboard`), and GUI rendering/input/async playback/Time-Attack behavior.
 
-For performance comparisons, use the same input states and replay every returned path. A scramble's requested move count is not its optimal distance. BFS counts nodes when popped (including the goal), Bidirectional BFS counts frontier nodes expanded from either side, and IDA* counts recursive visits including threshold cutoffs and repeated iterations. These counts measure different operations. Separate the first IDA* call's pattern-database construction from warm search time, and do not treat the current Greedy stub's time or node count as a real search measurement.
+In `data/benchmark_results.csv` (660 runs across 180 seeded scrambles at depths 1–9), all 660 runs solved the cube (`100%`). `BFS`, `Bidirectional BFS`, and `IDA*` achieved `100%` optimality on their tested depths, while `Greedy` achieved optimal length on `104/180` (`57.8%`) scrambles overall (`97/120` at depths 1–6 and `7/60` at depths 7–9). Note that node counts measure different operations across algorithms (queue pops for BFS/Greedy, expanded frontier nodes for Bidirectional BFS, and recursive visits for IDA*), and PDBs are pre-warmed before timing.
 
 ---
 

@@ -3,7 +3,7 @@
 > مشروع مادة الذكاء الاصطناعي (AI) — جامعة EELU — Fall 2026-2027
 > الدكتور: Dr. Mahmoud Bassiouni
 
-الملف ده مكتوب عشان **كل واحد فينا يفهم المشروع من الأول للآخر**: يعني إيه الفكرة، إيه المصطلحات، كل ملف بيعمل إيه، ومين مسؤول عن إيه. اقراه كله مرة واحدة قبل ما تبدأ شغل.
+الملف ده بيشرح المشروع بالكامل: الفكرة، المصطلحات، هيكل الملفات، دور كل عضو، وطريقة التشغيل والاختبار. **حالة المشروع الحالية: مكتمل ومدمج بالكامل** — كل الخوارزميات الأربعة (`IDA*`، `BFS`، `Bidirectional BFS`، `Greedy`) وواجهة Pygame (`2D Net` و`3D Isometric`) وخصائص اللعبة (`MoveCounter`، `GameTimer`، `MoveHistory` Undo/Redo، `Leaderboard`، `Time-Attack`) والـ Benchmark (660 تجربة) و**90 اختبار وحدة (0 متخطّى)** شغالين ومراجَعين.
 
 ---
 
@@ -189,7 +189,7 @@ rubiks-2x2-ai-solver/
 | `_FAKE_SCRAMBLED` | حالة تجريبية قديمة محفوظة للتوافق؛ `scramble()` الحقيقي مبقاش بيستخدمها |
 | `MOVE_NAMES` | أسماء الـ 9 حركات: `U, U2, U', R, R2, R', F, F2, F'` |
 | `MOVES` | جداول الحركات التسع الحقيقية: ترتيب مصدر كل ركن وزيادة الـ orientation |
-| `FAKE_SOLUTION` | تسلسل وهمي قديم من 4 حركات، لسه `greedy.py` بس بيستخدمه ويضيف `["F", "F'"]`؛ دي قيمة تجريبية، مش نتيجة بحث حقيقي |
+| `FAKE_SOLUTION` | تسلسل تجريبي قديم من 4 حركات كان محفوظ للتوافق فقط؛ كل الـ solvers الأربعة دلوقتي بتشغّل بحث حقيقي |
 | `inv(move)` | بتقلب الحركة (`R` ← `R'`). **حقيقية** |
 | `apply(state, move)` | بتنفذ حركة وترجع `(cp, co)` جديد من غير تعديل الحالة الأصلية. **حقيقية** |
 | `is_solved(state)` | بتسأل "الكيوب محلول؟". **حقيقية** |
@@ -208,7 +208,7 @@ rubiks-2x2-ai-solver/
 | `bidirectional.py` | Bidirectional BFS | يدور من الاتجاهين ويتقابلوا في النص |
 | `ida_star.py` | IDA* | بحث بحد أقصى بيكبر تدريجياً وبيستخدم الـ heuristic |
 | `heuristics.py` | الـ Heuristic | `build_pattern_databases()` تبني الجداول مرة واحدة، و`h(state)` ترجع التخمين |
-| `greedy.py` | Greedy | لسه Stub عند Member 3؛ المطلوب يختار الأقل في عدد القطع الغلط باستخدام Priority Queue |
+| `greedy.py` | Greedy | يختار أقل `misplaced_corners + max(h_orient, h_perm)` باستخدام `heapq` Min-Heap و`visited` وحد أقصى `max_nodes=50000` |
 | `__init__.py` | قاموس `SOLVERS` | بيجمع كل الـ solvers تحت أسمائها، والواجهة والـ benchmark بيقروا منه، فأي solver جديد يتضاف مرة واحدة بس |
 
 السطر ده في كل solver:
@@ -220,7 +220,7 @@ if state == SOLVED:
 
 معناه: "لو الكيوب محلول أصلاً، متعملش حاجة".
 
-**الحالة الحالية:** BFS وBidirectional BFS وIDA* متنفذين فعلاً وبيطلعوا أقصر حل في **Half-Turn Metric (HTM)**؛ يعني `R` و`R2` و`R'` كل واحدة بتكلف حركة واحدة. منع حركتين متتاليتين على نفس الوش آمن: نقدر نختصرهم لحركة واحدة أو نلغيهم.
+**الحالة الحالية:** كل الخوارزميات الأربعة (`BFS` و`Bidirectional BFS` و`IDA*` و`Greedy`) متنفذة فعلاً ومفعّلة في الواجهة والـ Benchmark. الخوارزميات التلاتة الأولى بتطلع أقصر حل في **Half-Turn Metric (HTM)**؛ يعني `R` و`R2` و`R'` كل واحدة بتكلف حركة واحدة. منع حركتين متتاليتين على نفس الوش آمن: نقدر نختصرهم لحركة واحدة أو نلغيهم. أما `Greedy` فبتختار بالـ Heuristic بس (`score(s) = misplaced_corners + max(h_orient, h_perm)`) فبتحل بسرعة لكن مش دايماً بأقصر مسار.
 
 الـ PDBs بتتبني بـ BFS من الهدف: جدول Orientation فيه `3**6 = 729` مسافة، وجدول Permutation فيه `7! = 5040`. أول نداء لـ `h()` بيبنيهم، وبعده بيتخزنوا في Cache. بنستخدم `max(h_orientation, h_permutation)` عشان الحركة الواحدة ممكن تصلح الاتنين؛ جمعهم ممكن يعد نفس التكلفة مرتين ويفقد الـ Admissibility.
 
@@ -247,13 +247,13 @@ if state == SOLVED:
 
 ### 📊 `src/benchmark.py`
 
-بيشغل كل الـ solvers من `SOLVERS` على نفس الخلطات، ويقيس الوقت وعدد الـ nodes وطول الحل، ويكتب النتايج في `data/benchmark_results.csv`. خوارزميات Member 1 دلوقتي حقيقية، لكن أرقام Greedy لسه تجريبية لحد ما أحمد علي ينفذه. نراجع `solved_correctly` قبل استخدام أي نتيجة في التقرير، ونفصل وقت بناء الـ PDB أول مرة عن وقت البحث بعد الـ Cache.
+بيشغل كل الـ solvers الأربعة من `SOLVERS` على نفس الـ 180 خلطة (أطوال 1–9)، ويقيس الوقت بالملّي ثانية وعدد الـ nodes وطول الحل والأمثلية، ويكتب النتايج في `data/benchmark_results.csv` ويرسم الرسوم البيانية في `docs/`. كل الـ 660 قياس حقيقية ونجحت في الوصول للحل بنسبة 100%. نراجع `solved` و`optimal` قبل استخدام أي نتيجة في التقرير، ونفصل وقت بناء الـ PDB أول مرة عن وقت البحث بعد الـ Cache.
 
 تعريف الـ Nodes مختلف: BFS بيعد عند سحب الحالة من الطابور، بما فيها الهدف؛ Bi-BFS بيعد الحالات اللي بيوسعها من الناحيتين؛ IDA* بيعد كل نداء Recursive حتى لو اتوقف عند الـ Bound، وبما فيه الزيارات المتكررة بين الـ Iterations. المقارنة لازم توضح الفرق ده.
 
 ### ✅ `tests/test_cube.py`
 
-تجارب أوتوماتيكية بتتأكد إن الكود سليم: الحركات والـ Invariants والـ Scramble والألوان مقارنة بدوران 3D مستقل، وأقصر مسافات BFS وBi-BFS، وتغطية الـ PDBs والـ Admissibility، واتفاق IDA* مع Bi-BFS. اختبار إن **كل** Solver بيحل فعلاً لسه **مقفول بـ `@unittest.skip`** عشان Greedy بس لسه Stub؛ اختبارات صحة خوارزميات Member 1 شغالة.
+تجارب أوتوماتيكية (90 اختباراً، **90 نجحوا و0 متخطّى**) بتتأكد إن الكود سليم: الحركات والـ Invariants والـ Scramble والألوان مقارنة بدوران 3D مستقل، وأقصر مسافات BFS وBi-BFS، وتغطية الـ PDBs والـ Admissibility، واتفاق IDA* مع Bi-BFS، وسلوك Greedy وحدّ البحث، وكلاسات `src/game/features.py`، واختبارات واجهة Pygame (`2D Net` و`3D Isometric` وTime-Attack وAsync Playback).
 
 ### 📁 `data/` و `docs/`
 
@@ -265,24 +265,10 @@ if state == SOLVED:
 
 ## 6. ليه فيه كود مكتوب؟ وإيه اللي لسه ناقص؟
 
-المشروع بدأ كـ **هيكل (Skeleton)**. دلوقتي **شغل Member 1 الأساسي متنفّذ**: الكيوب الحقيقي وBFS وBidirectional BFS والـ PDBs وIDA*. الـ Greedy والـ Game Features والواجهة التفاعلية لسه محتاجين استكمال من باقي الأعضاء.
-
-**اللي اتكتب (جاهز):**
-- أسماء الملفات والدوال
-- شكل المدخلات والمخرجات
-- التعليقات اللي بتشرح الفكرة
-- الكيوب الحقيقي: `MOVES` و`apply()` و`scramble()` و`get_facelets()`، ومعاهم `inv()` و`is_solved()`
-- BFS وBidirectional BFS وIDA* مع Orientation + Permutation PDBs
-- اختبارات صحة الكيوب وخوارزميات Member 1 مفعّلة
-- رسم ألوان أي State صحيحة؛ النافذة الرئيسية لسه بتبدأ محلولة ومن غير Controls تفاعلية
-
-**اللي ناقص (الشغل الحقيقي بتاعنا):**
-- أي حاجة عليها علامة `# STUB` أو `# TODO` أو جواها `pass`
-- Greedy والـ Game Features والـ Controls والـ Animation، حسب مسؤولية كل عضو
-
-**الكيوب وخوارزميات البحث الأمثل جاهزين للتوصيل.** نحافظ على أسماء الدوال وشكل القيم الراجعة؛ Andrew يقدر يختار الـ Solver من `SOLVERS` ويعرض قايمة حركاته، والـ Benchmark بتاع أحمد علي بالفعل بيقرأ نفس الـ Registry.
-
-> 💡 كل مكان فيه `# STUB` اتعمل عشان تقدر تجرب شغلك وأنت مستني اللي قبلك يخلص. لما تخلص جزءك، **شيل كلمة STUB من التعليق** عشان نعرف إن ده بقى حقيقي.
+المشروع بدأ كـ **هيكل (Skeleton)**، ودلوقتي **كل المراحل اكتملت واندمجت في `dev` و`main`**:
+- **Member 1 (أحمد مصطفى):** محرك الكيوب `src/cube.py`، و`BFS` و`Bidirectional BFS` و`IDA*` مع `Orientation + Permutation PDBs`، والدمج النهائي وتقرير التسليم الموحّد.
+- **Member 2 (اندرو):** واجهة Pygame التفاعلية الكاملة (`2D Net` و`3D Isometric`، مؤشر `DBL` الثابت، الكيبورد والماوس، البحث في Background Thread، Playback، وTime-Attack).
+- **Member 3 (أحمد علي):** `Greedy Best-First Search`، ومكوّنات اللعبة (`MoveCounter`، `GameTimer`، `MoveHistory`، `Leaderboard`)، والـ 90 Unit Test، والـ Benchmark الكامل والرسوم البيانية.
 
 ---
 
@@ -482,9 +468,9 @@ git merge main
 
 ## 13. المكتبات المستخدمة
 
-- Python 3.10 أو أحدث
-- **Pygame** (الواجهة)
-- _(أي مكتبة تانية تستخدموها تتضاف هنا فوراً، الدكتور طالب ده في الـ documentation)_
+- Python 3.12 (متوافق مع 3.10+)
+- **Pygame 2.6.1** (الواجهة ورسم رسوم الـ Benchmark)
+- **Python Standard Library:** `collections`, `heapq`, `time`, `csv`, `unittest`, `ctypes`, `functools`, `random`, `threading`, `concurrent.futures`, `os`, `math`
 
 ---
 

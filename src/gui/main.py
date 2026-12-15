@@ -71,7 +71,6 @@ _ACCENT = (91, 91, 218)
 _LINE = (229, 233, 241)
 _SUCCESS = (29, 136, 101)
 _ANCHOR = (211, 159, 53)
-_STUB_GREEDY_SOLVER = SOLVERS.get("Greedy")
 _SCRAMBLE_LENGTH = 8
 _STEP_INTERVAL_MS = 450
 _ATTACK_DURATION_MS = 60_000
@@ -87,13 +86,8 @@ _CUBE_ORIGIN = (203, 199)
 
 
 def _solver_names():
-    """List supported selectors first and omit the shipped demo solver."""
-    preferred = ("IDA*", "BFS", "Bidirectional BFS")
-    names = [name for name in preferred if name in SOLVERS]
-    names.extend(name for name in SOLVERS
-                 if name not in preferred and
-                 not (name == "Greedy" and SOLVERS[name] is _STUB_GREEDY_SOLVER))
-    return names
+    """Offer IDA* first, keeping registry order for all other solvers."""
+    return sorted(SOLVERS, key=lambda name: name != "IDA*")
 
 
 def _viewport_size(display_info, requested_size=_WINDOW_PRESETS["M"]):
@@ -137,11 +131,7 @@ def _enable_windows_dpi_awareness():
 
 @dataclass
 class _MoveHistory:
-    """GUI-local adapter for the MoveHistory contract while features is a stub.
-
-    Undo returns the inverse to apply; redo returns the original turn.
-    Later the GUI can substitute Member 3's history without changing the cube.
-    """
+    """Track original turns and their player or AI source across undo and redo."""
 
     done: list = field(default_factory=list)
     undone: list = field(default_factory=list)
@@ -215,11 +205,9 @@ def _format_play_time(milliseconds):
 
 
 class _LeaderboardStore:
-    """Fallback for Member 3's unfinished Leaderboard, with its top/add_score API.
+    """GUI score adapter compatible with the shared Leaderboard's top/add_score API.
 
-    Read real records instead of the scaffold's demonstration rows. A future
-    shared implementation can replace this adapter; no features.py edits here.
-    Canonical output is CSV: name,seconds. Legacy tab/space/semicolon rows work.
+    Write CSV with millisecond precision and accept legacy score separators.
     """
 
     def __init__(self, path=None):
@@ -360,7 +348,7 @@ def _default_solver():
 
 @dataclass
 class _GuiSession:
-    """Main-thread state, independent of Member 3's unfinished game classes."""
+    """Manage the cube, player statistics and solver playback on the main thread."""
 
     state: tuple = SOLVED
     history: _MoveHistory = field(default_factory=_MoveHistory)
