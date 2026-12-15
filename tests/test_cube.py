@@ -1,7 +1,5 @@
-"""Cube correctness tests and solver-interface checks.
+"""Cube correctness, solver interfaces, game features and GUI integration.
 
-Cube tests and the BFS, bidirectional, and IDA* correctness tests are active.
-The all-solver correctness test stays skipped while Greedy is still a stub.
 Run from the project root with:
     python -m unittest discover -s tests
 """
@@ -14,8 +12,9 @@ from src.cube import (
     SOLVED, MOVE_NAMES, MOVES, FACE_ORDER, COLOR_OF_FACE,
     inv, apply, scramble, is_solved, get_facelets,
 )
+from src.game.features import GameTimer, Leaderboard, MoveCounter, MoveHistory
 from src.solvers import SOLVERS
-from src.solvers import bfs, bidirectional, heuristics, ida_star
+from src.solvers import bfs, bidirectional, greedy, heuristics, ida_star
 
 
 _SOLVED_FACELETS = "WWWWRRRRGGGGYYYYOOOOBBBB"
@@ -206,15 +205,18 @@ class TestRealCube(unittest.TestCase):
                 self.assertFalse(is_solved(changed))
                 self.assertTrue(is_solved(apply(changed, inv(move))))
 
-    @unittest.skip("Greedy is still a stub; Member 1 solvers are tested separately")
     def test_every_solver_actually_solves_the_cube(self):
-        state, _ = scramble(6)
+        state = SOLVED
+        for move in ("R", "U", "F2", "R2", "U", "F"):
+            state = apply(state, move)
+        self.assertIs(SOLVERS["Greedy"], greedy.solve)
         for name, solve in SOLVERS.items():
-            moves, _ = solve(state)
-            result = state
-            for move in moves:
-                result = apply(result, move)
-            self.assertTrue(is_solved(result), name)
+            with self.subTest(solver=name):
+                moves, _ = solve(state)
+                result = state
+                for move in moves:
+                    result = apply(result, move)
+                self.assertTrue(is_solved(result))
 
 
 class TestUninformedSolvers(unittest.TestCase):
@@ -366,6 +368,65 @@ class TestInformedSolvers(unittest.TestCase):
         self.assertEqual(ida_star.solve(SOLVED), ([], 1))
 
 
+class TestGreedy(unittest.TestCase):
+    @staticmethod
+    def replay(state, moves):
+        for move in moves:
+            state = apply(state, move)
+        return state
+
+    def test_corner_count_includes_twists_and_can_overestimate(self):
+        self.assertEqual(greedy.misplaced_corners(SOLVED), 0)
+        self.assertEqual(greedy._score(SOLVED), 0)
+        twisted = (SOLVED[0], (1, 2, 0, 0, 0, 0, 0, 0))
+        self.assertEqual(greedy.misplaced_cubies(twisted), 2)
+        for move in MOVE_NAMES:
+            with self.subTest(move=move):
+                state = apply(SOLVED, move)
+                self.assertEqual(greedy.misplaced_corners(state), 4)
+                self.assertGreater(greedy._score(state), 1)
+                self.assertEqual(greedy.solve(state), ([inv(move)], 2))
+
+    def test_valid_paths_at_exact_depths_one_to_five(self):
+        for scramble_moves in ("U2 F2 R2 F U2", "U R2 F' U2 R", "R U F2 R2 U"):
+            state = SOLVED
+            for depth, move in enumerate(scramble_moves.split(), 1):
+                state = apply(state, move)
+                with self.subTest(scramble=scramble_moves, depth=depth):
+                    optimal, _ = bidirectional.solve(state)
+                    self.assertEqual(len(optimal), depth)
+                    moves, nodes = greedy.solve(state)
+                    self.assertGreaterEqual(len(moves), depth)
+                    self.assertTrue(all(m in MOVE_NAMES for m in moves))
+                    self.assertTrue(all(a[0] != b[0] for a, b in zip(moves, moves[1:])))
+                    self.assertEqual(self.replay(state, moves), SOLVED)
+                    self.assertGreaterEqual(nodes, len(moves) + 1)
+                    self.assertLessEqual(nodes, 50000)
+
+    def test_greedy_can_take_a_longer_path_than_both_optimal_solvers(self):
+        for scramble_moves in ("U2 F2 R2 F U2", "R U F2 R2 U F"):
+            state = self.replay(SOLVED, scramble_moves.split())
+            moves, nodes = greedy.solve(state)
+            self.assertEqual(self.replay(state, moves), SOLVED)
+            self.assertEqual(greedy.solve(state), (moves, nodes))
+            for solve in (ida_star.solve, bidirectional.solve):
+                with self.subTest(scramble=scramble_moves, solver=solve.__module__):
+                    optimal, _ = solve(state)
+                    self.assertEqual(self.replay(state, optimal), SOLVED)
+                    self.assertGreater(len(moves), len(optimal))
+
+    def test_node_budget_counts_pops_and_accepts_goal_on_last_pop(self):
+        state = self.replay(SOLVED, "U2 F2 R2 F U2".split())
+        self.assertEqual(greedy.solve(SOLVED, max_nodes=0), ([], 1))
+        for limit in (0, 1, 6):
+            with self.subTest(limit=limit):
+                self.assertEqual(greedy.solve(state, max_nodes=limit), ([], limit))
+        moves, nodes = greedy.solve(state, max_nodes=7)
+        self.assertEqual(nodes, 7)
+        self.assertEqual(len(moves), 6)
+        self.assertEqual(self.replay(state, moves), SOLVED)
+
+
 class TestScramble(unittest.TestCase):
     def test_zero_moves_returns_solved_and_an_empty_list(self):
         self.assertEqual(scramble(0), (SOLVED, []))
@@ -467,6 +528,121 @@ class TestFacelets(unittest.TestCase):
         colors[0] = "changed outside the cube"
         self.assertEqual(state, original)
         self.assertEqual(get_facelets(state), expected)
+
+
+class TestMoveCounter(unittest.TestCase):
+    def test_increment_legacy_add_and_reset_are_per_game(self):
+        counter, other = MoveCounter(), MoveCounter()
+        self.assertEqual(counter.count, 0)
+        counter.add()
+        counter.increment()
+        self.assertEqual(counter.count, 2)
+        self.assertEqual(other.count, 0)
+        counter.decrement()
+        self.assertEqual(counter.count, 1)
+        counter.reset()
+        self.assertEqual(counter.count, 0)
+        counter.decrement()
+        self.assertEqual(counter.count, 0)
+
+
+class TestGameTimer(unittest.TestCase):
+    def test_repeated_start_stop_and_resume_exclude_paused_time(self):
+        from unittest.mock import patch
+        with patch("src.game.features.time.perf_counter", return_value=0.0) as clock:
+            timer = GameTimer()
+            timer.stop()
+            self.assertIsInstance(timer.elapsed(), float)
+            self.assertEqual(timer.elapsed(), 0.0)
+            timer.start()
+            clock.return_value = 1.25
+            timer.start()
+            self.assertEqual(timer.elapsed(), 1.25)
+            clock.return_value = 2.5
+            timer.stop()
+            clock.return_value = 25.0
+            timer.stop()
+            self.assertEqual(timer.elapsed(), 2.5)
+            timer.start()
+            clock.return_value = 25.75
+            self.assertEqual(timer.elapsed(), 3.25)
+            timer.stop()
+            clock.return_value = 30.0
+            self.assertEqual(timer.elapsed(), 3.25)
+
+    def test_reset_discards_running_and_accumulated_time(self):
+        from unittest.mock import patch
+        with patch("src.game.features.time.perf_counter", return_value=1.0) as clock:
+            timer = GameTimer()
+            timer.start()
+            clock.return_value = 4.0
+            timer.stop()
+            timer.start()
+            clock.return_value = 5.0
+            timer.reset()
+            clock.return_value = 8.0
+            self.assertEqual(timer.elapsed(), 0.0)
+            timer.start()
+            clock.return_value = 8.5
+            self.assertEqual(timer.elapsed(), 0.5)
+
+
+class TestMoveHistory(unittest.TestCase):
+    def test_undo_and_redo_replay_every_cube_state(self):
+        history = MoveHistory()
+        self.assertEqual(history.moves, [])
+        self.assertIsNone(history.undo())
+        self.assertIsNone(history.redo())
+        moves = list(MOVE_NAMES)
+        states = [SOLVED]
+        for move in moves:
+            history.push(move)
+            states.append(apply(states[-1], move))
+        self.assertEqual(history.moves, moves)
+        state = states[-1]
+        for i in reversed(range(len(moves))):
+            self.assertTrue(history.can_undo())
+            inverse = history.undo()
+            self.assertEqual(inverse, inv(moves[i]))
+            state = apply(state, inverse)
+            self.assertEqual(state, states[i])
+            self.assertEqual(history.moves, moves[:i])
+        self.assertFalse(history.can_undo())
+        for i, move in enumerate(moves):
+            self.assertTrue(history.can_redo())
+            restored = history.redo()
+            self.assertEqual(restored, move)
+            state = apply(state, restored)
+            self.assertEqual(state, states[i + 1])
+        self.assertFalse(history.can_redo())
+        self.assertEqual(history.moves, moves)
+
+    def test_only_a_valid_new_move_discards_the_redo_branch(self):
+        history = MoveHistory()
+        for move in ("U", "R", "F2"):
+            history.push(move)
+        history.undo()
+        history.undo()
+        with self.assertRaises(ValueError):
+            history.push("X")
+        self.assertEqual(history.moves, ["U"])
+        self.assertEqual(history.redo(), "R")
+        history.push("U'")
+        self.assertEqual(history.moves, ["U", "R", "U'"])
+        self.assertFalse(history.can_redo())
+        self.assertIsNone(history.redo())
+
+    def test_clear_empties_both_stacks_for_one_game(self):
+        history, other = MoveHistory(), MoveHistory()
+        history.push("F")
+        history.push("U")
+        history.undo()
+        other.push("R")
+        history.clear()
+        self.assertEqual(history.moves, [])
+        self.assertFalse(history.can_undo())
+        self.assertFalse(history.can_redo())
+        self.assertEqual(other.moves, ["R"])
 
 
 class TestGuiKeyboard(unittest.TestCase):
@@ -1120,6 +1296,21 @@ class TestGuiPlaySession(unittest.TestCase):
         self.assertEqual(session.player_move_count, 0)
         self.assertEqual(session.timer.elapsed_ms(20000), 0)
 
+    def test_shared_leaderboard_can_be_used_by_the_gui_session(self):
+        pg = self.pygame
+        session = self.gui._GuiSession(leaderboard=Leaderboard(self.score_path))
+        self.addCleanup(session.close)
+        self.scramble_round(session, 0, ("R", "U"))
+        session.handle_key(self.key(pg.K_u, pg.KMOD_SHIFT), 1000)
+        session.handle_key(self.key(pg.K_r, pg.KMOD_SHIFT), 2250)
+        self.assertEqual(session.leaderboard_rows, [("Player", 1.25)])
+        self.assertFalse(session.leaderboard_notice)
+        adapter = self.gui._LeaderboardStore(self.score_path)
+        self.assertEqual(adapter.top(), session.leaderboard_rows)
+        self.assertTrue(adapter.add_score("Second", 2.5))
+        session.refresh_leaderboard()
+        self.assertEqual(session.leaderboard_rows, [("Player", 1.25), ("Second", 2.5)])
+
     def test_ai_playback_pauses_timer_and_history_preserves_player_provenance(self):
         from concurrent.futures import Future
         from unittest.mock import patch
@@ -1329,6 +1520,78 @@ class TestGuiPlaySession(unittest.TestCase):
             self.assertIn("00:02.5", labels)
             self.assertIn("00:12.3", labels)
             self.assertFalse(any(label.startswith("No records yet") for label in labels))
+
+
+class TestLeaderboard(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        folder = TemporaryDirectory(prefix="cube-feature-tests-")
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "data" / "leaderboard.txt"
+        self.board = Leaderboard(self.path)
+
+    def test_missing_and_empty_file_and_persistent_clear(self):
+        self.assertEqual(self.board.top(), [])
+        self.assertIsNone(self.board.error)
+        self.assertFalse(self.path.exists())
+        self.assertTrue(self.board.add_entry("  ", 0))
+        self.assertEqual(Leaderboard(str(self.path)).get_top(), [("Player", 0.0)])
+        self.assertTrue(self.board.clear())
+        self.assertEqual(self.path.read_bytes(), b"")
+        self.assertEqual(Leaderboard(self.path).top(), [])
+        self.assertTrue(self.board.add_score("New", 5))
+        self.assertEqual(self.board.top(), [("New", 5.0)])
+
+    def test_fastest_five_persist_in_stable_order_across_instances(self):
+        import csv
+        for name, time in [("Slow", 50), ("A", 5), ("B", 2), ("C", 2),
+                           ("D", 10), ("E", 3), ("A", 1.125), ("Last", 70)]:
+            self.assertTrue(self.board.add_entry(name, time))
+        expected = [("A", 1.125), ("B", 2.0), ("C", 2.0), ("E", 3.0), ("A", 5.0)]
+        reloaded = Leaderboard(self.path)
+        self.assertEqual(reloaded.top(), expected)
+        self.assertEqual(reloaded.get_top(2), expected[:2])
+        self.assertEqual(reloaded.get_top(0), [])
+        self.assertEqual(reloaded.get_top(100), expected)
+        with self.path.open(encoding="utf-8", newline="") as records:
+            self.assertEqual([(name, float(value)) for name, value in csv.reader(records)],
+                             expected)
+
+    def test_corrupt_lines_do_not_discard_valid_csv_and_legacy_scores(self):
+        self.path.parent.mkdir()
+        self.path.write_text(
+            '\ufeffname,seconds\nempty,\n,0\nbad,1,2\nNaN,nan\ninf,inf\nbad,-12\n'
+            'broken\n"unclosed,5\nA;1.5\nB\t3\nFirst Last 2\n"Ali, A.",0.75\n',
+            encoding="utf-8")
+        good = [("Ali, A.", 0.75), ("A", 1.5), ("First Last", 2.0), ("B", 3.0)]
+        self.assertEqual(self.board.get_top(), good)
+        self.assertTrue(self.board.add_score("  أحمد،  علي\nJunior ", 4.25))
+        self.assertEqual(Leaderboard(self.path).top(), good + [("أحمد، علي Junior", 4.25)])
+
+    def test_unreadable_data_and_invalid_scores_leave_original_bytes_untouched(self):
+        self.assertTrue(self.board.add_score("Valid", 4.5))
+        before = self.path.read_bytes()
+        for bad in (True, -1, float("nan"), float("inf"), "4", None, 10 ** 400):
+            with self.subTest(value=bad):
+                self.assertFalse(self.board.add_entry("Invalid", bad))
+                self.assertEqual(self.path.read_bytes(), before)
+        self.path.write_bytes(b"\xff\xfe")
+        self.assertEqual(self.board.top(), [])
+        self.assertIsNotNone(self.board.error)
+        self.assertFalse(self.board.add_score("New", 1))
+        self.assertEqual(self.path.read_bytes(), b"\xff\xfe")
+
+    def test_failed_replace_preserves_previous_file_and_removes_temporary_csv(self):
+        from unittest.mock import patch
+        self.assertTrue(self.board.add_score("Existing", 4.5))
+        with patch("src.game.features.os.replace", side_effect=PermissionError("locked")):
+            self.assertFalse(self.board.add_score("New", 1))
+            self.assertIsNotNone(self.board.error)
+            self.assertFalse(self.board.clear())
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(self.board.top(), [("Existing", 4.5)])
+        self.assertIsNone(self.board.error)
 
 
 if __name__ == "__main__":
