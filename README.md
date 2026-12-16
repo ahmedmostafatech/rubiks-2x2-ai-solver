@@ -1,206 +1,124 @@
 # Rubik's 2x2 AI Solver
 
-> EELU Artificial Intelligence Project, Fall 2026-2027
-> Course instructor: Dr. Mahmoud Bassiouni
+Artificial Intelligence course project, Egyptian E-Learning University (EELU), Fall 2026-2027. Submitted to **Dr. Mahmoud Bassiouni**.
 
-A 2x2 Rubik's Cube (Pocket Cube) game and solver built around classic **search algorithms**. Play the cube yourself, scramble it, or let the AI solve it with different algorithms and compare how they perform.
+We built a Pocket Cube game to compare four search algorithms on the same puzzle. You can play with the keyboard, apply a hint, watch a solution, or run the benchmark from the terminal. The Pygame interface offers a flat **2D Net** and a **3D Isometric** view.
 
-**Project Status: Complete & Integrated.** All four solvers (`IDA*`, `BFS`, `Bidirectional BFS`, and `Greedy Best-First`), the interactive Pygame GUI (`2D Net` & `3D Isometric` views), game features (`MoveCounter`, `GameTimer`, `MoveHistory` Undo/Redo, `Leaderboard`, `Time-Attack` mode), empirical benchmark (660 runs across 180 seeded scrambles), and all **90 unit tests (0 skipped)** are implemented and verified.
+## Team
 
----
-
-## 1. Project Idea
-
-The 2x2 cube has **3,674,160** reachable states, which is small enough to run every search algorithm on the same problem and compare them fairly, but still a real challenge (a solution can need up to 11 moves in the half-turn metric).
-
-**Implemented features**
-
-- Scramble the cube with a chosen number of moves
-- Play manually with the keyboard (`U, R, F`, `Shift` for inverse, `1/2/3` or `Alt` for half-turns)
-- Switch seamlessly between `2D Net` and `3D Isometric` views (`V` key or toggle button) with `DBL` fixed-anchor indicators
-- Solve mode: pick any of the 4 algorithms (`IDA*`, `BFS`, `Bidirectional BFS`, `Greedy`) and watch the solution step by step with Pause/Resume and 1x/2x speed
-- Hint (`H`): show the next best move
-- Move counter, timer, undo/redo (`Ctrl+Z`/`Ctrl+Y`), and Top-5 persistent leaderboard (`data/leaderboard.txt`)
-- Time-Attack mode (`T`): 60-second manual solve challenge
-- Benchmark: compare all 4 algorithms (wall time, nodes expanded, solution length, optimality) across 180 seeded scrambles
-
----
-
-## 2. Algorithms Used
-
-| Algorithm | Type | Optimal? | Notes |
-|---|---|---|---|
-| BFS | Uninformed | Yes | Baseline, slow on deep scrambles |
-| Bidirectional BFS | Uninformed | Yes | Searches from the scramble and from the solved state until they meet |
-| IDA* | Informed | Yes | Low memory, uses pattern-database heuristics |
-| Greedy Best-First | Informed | No | Uses `misplaced_corners + max(h_orient, h_perm)` with a min-heap (`max_nodes=50000`) |
-
-**Heuristic (IDA\*)**: `h(s) = max(h_orientation, h_permutation)`. Each part solves a relaxed version of the problem, so it never overestimates the real cost (admissible), and the max of admissible heuristics is also admissible.
-
-**Greedy heuristic**: `score(s) = misplaced_corners(s) + max(h_orientation(s), h_permutation(s))`. Greedy ranks by `score(s)` alone (ignoring path cost `g`) and therefore does not guarantee a shortest path.
-
-All four solvers respect the **half-turn metric (HTM)**: `R`, `R2`, and `R'` each cost one move, and all prune consecutive turns of the same face. The two pattern databases contain `3**6 = 729` and `7! = 5040` distances; they are built lazily on the first heuristic call and cached.
-
----
-
-## 3. State Representation
-
-The cube is stored as `(cp, co)`, two immutable 8-tuples holding the corner **permutation** (which cubie is in which slot) and **orientation** (0, 1 or 2). Slots are `URF, UFL, ULB, UBR, DFR, DLF, DBL, DRB`; **DBL at index 6 stays fixed**. Only three faces (U, R, F) are needed. Moves: `U, U2, U', R, R2, R', F, F2, F'` (9 moves).
-
-`scramble(n)` starts at `SOLVED` and avoids consecutive moves on the same face; `scramble(0)` returns `(SOLVED, [])`. The scramble length is not necessarily the shortest solution depth.
-
-Fixing DBL removes whole-cube rotational duplicates. Seven corners can be permuted in `7!` ways, and six twists are independent because the seventh is determined by the twist sum modulo three: `7! × 3**6 = 3,674,160` states.
-
----
-
-## 4. Project Structure and Ownership
-
-```
-rubiks-2x2-ai-solver/
-├── README.md
-├── README_AR.md
-├── requirements.txt
-├── .gitignore
-├── src/
-│   ├── cube.py              # State + moves + scramble           (Member 1)
-│   │                        # (src/, game/ and gui/ have empty __init__.py package markers)
-│   ├── solvers/
-│   │   ├── bfs.py                                                 (Member 1)
-│   │   ├── bidirectional.py                                       (Member 1)
-│   │   ├── heuristics.py    # Pattern databases                   (Member 1)
-│   │   ├── ida_star.py                                            (Member 1)
-│   │   └── greedy.py                                              (Member 3)
-│   │   # solvers/__init__.py imports the solvers and defines the shared SOLVERS registry
-│   ├── game/
-│   │   └── features.py      # Timer, counter, undo/redo, leaderboard (Member 3)
-│   ├── gui/
-│   │   └── main.py          # Pygame interface                    (Member 2)
-│   └── benchmark.py         # Runs all solvers, writes CSV        (Member 3)
-├── tests/                   # Unit tests                          (Member 3)
-├── data/
-│   ├── leaderboard.txt
-│   └── benchmark_results.csv
-└── docs/                    # Final report PDF, member reports, charts, study guides
-```
-
-Documentation: [Final Project Report](docs/Final_Project_Report.pdf), [Member 1 Algorithms Report](docs/Member1_Algorithms_Report.md), [Member 2 GUI Report](docs/Member2_GUI_Report.md), and [Member 3 Features & Benchmark Report](docs/Member3_Features_Report.md).
-
----
-
-## 5. Team and Roles
-
-| Member | Role | Responsibilities |
-|---|---|---|
-| Member 1: Ahmed Mostafa | Lead Developer / Algorithms | State and moves, BFS, Bidirectional BFS, Pattern DBs, IDA*, final integration |
-| Member 2: Andrew | GUI Developer | Pygame interface, animations, keyboard controls, connecting the solvers to the UI |
-| Member 3: Ahmed Ali | Game Features & Testing | Greedy solver, timer/counter/undo/leaderboard, unit tests, benchmark script |
-
-Each member writes the documentation section for their own part.
-
----
-
-## 6. Shared Interface (agreed by all members)
-
-Everyone codes against these names, so we can work in parallel.
-
-| Item | Definition |
+| Member | Main responsibilities |
 |---|---|
-| State | A pair `(cp, co)`: corner permutation and corner orientation |
-| `SOLVED` | The solved state |
-| `MOVES` | Dictionary of the 9 move names to their move tables |
-| `apply(state, move)` | Returns the new state after a move |
-| `inv(move)` | Returns the inverse move name |
-| `scramble(n)` | Returns `(state, list_of_moves)` |
-| Solver call | `solve(state)` returns `(moves_list, nodes_expanded)` |
-| Facelets (GUI) | A function that converts a state to 24 sticker colors for drawing |
+| **Ahmed Mostafa** | Team lead; cube model, moves, BFS, Bidirectional BFS, pattern databases, IDA* and integration |
+| **Andrew** | Pygame interface, 2D/3D rendering, controls, background search and solution playback |
+| **Ahmed Ali** | Game features, Greedy Best-First Search, unit tests and benchmarking |
 
-`src.solvers.SOLVERS` maps display names (`IDA*`, `BFS`, `Bidirectional BFS`, `Greedy`) to these solver functions. Both the Pygame GUI and `src/benchmark.py` read directly from this shared registry.
+## Run the project
 
----
+Use **Python 3.12**. The project has been tested with Python 3.12.9 and Pygame 2.6.1. Run these commands from the repository root:
 
-## 7. How to Run
-
-Run everything **from the project root folder** (that is why we use `python -m`). First clone the repository and create a virtual environment with Python 3.10+:
-
-```bash
+```powershell
 git clone https://github.com/ahmedmostafatech/rubiks-2x2-ai-solver.git
 cd rubiks-2x2-ai-solver
 python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m src.gui.main
 ```
 
-Activate `.venv` using the command for your terminal. Repeat activation whenever you open a new terminal:
-
-**Windows PowerShell:**
+Using the virtual environment's Python directly avoids needing to activate it. On Linux or macOS, replace `.venv\Scripts\python` with `.venv/bin/python`.
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.venv\Scripts\python -m unittest discover -s tests
+.venv\Scripts\python -m src.benchmark
 ```
 
-**Windows Command Prompt:**
+The benchmark replaces `data/benchmark_results.csv` and redraws the three `docs/benchmark_*.png` charts. Measured times vary with the machine and current system load.
 
-```cmd
-.venv\Scripts\activate.bat
-```
+## Playing
 
-**Linux / macOS:**
+| Control | Action |
+|---|---|
+| `U`, `R`, `F` | Turn the upper, right or front face clockwise, viewed from outside that face |
+| `Shift` + face key | Inverse turn |
+| `1`, `2`, `3` or `Alt` + face key | Half turn of U, R or F |
+| `Space` / `Esc` | Scramble / reset |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Enter` / `H` | Solve / apply one hint move |
+| `P` | Pause or resume solution playback |
+| `V` / `T` | Switch view / switch normal and Time-Attack modes |
+| `F11` / `Q` | Toggle fullscreen / exit |
 
-```bash
-source .venv/bin/activate
-```
+Use the on-screen controls to choose an algorithm, stop playback, change playback speed, or select an S/M/L window size. Gold markers identify the fixed **DBL** corner. The 3D view has a fixed camera, with small references for its hidden faces.
 
-After activation, install the requirements and launch the game with the same Python interpreter:
+A normal round starts with Scramble; the timer starts on the first manual action. Time-Attack gives you 60 seconds from the scramble and disables Solve and Hint. Only unassisted manual solves enter the local top-five leaderboard. Results are saved as `name,seconds` in `data/leaderboard.txt`; the current player name is `Player`.
 
-```bash
-python -m pip install -r requirements.txt
-python -m src.gui.main
-```
+## Cube model and algorithms
 
-Run the tests:
+The state is `(cp, co)`: two immutable eight-element tuples for corner permutation and orientation. Slots are ordered `URF, UFL, ULB, UBR, DFR, DLF, DBL, DRB`. DBL at index 6 stays fixed because U, R and F never touch it.
 
-```bash
-python -m unittest discover -s tests
-```
+Fixing one corner removes whole-cube rotational duplicates. The seven movable corners have `7!` permutations and six independent twists, giving `7! * 3^6 = 3,674,160` states. The maximum shortest distance is **11 moves** in the half-turn metric: `R`, `R2` and `R'` each cost one move. There are nine operators in total.
 
-Run the benchmark:
+| Algorithm | Shortest solution guaranteed? | Implementation |
+|---|---|---|
+| BFS | Yes | FIFO queue, visited states and parent links |
+| Bidirectional BFS | Yes | Expand a complete layer from the smaller frontier until the searches meet |
+| IDA* | Yes | Depth-first passes bounded by `g + h`, with pattern-database estimates |
+| Greedy Best-First | No | Min-heap ranked by heuristic alone; default budget of 50,000 popped nodes |
 
-```bash
-python -m src.benchmark
-```
+All solvers omit consecutive turns of the same face, since they can be combined into at most one HTM move. This leaves nine choices at the root and at most six afterward, before removing duplicate states.
 
----
+IDA* uses `h(s) = max(h_orientation(s), h_permutation(s))`. The orientation table has **729** entries and the permutation table **5,040**. Both hold exact distances in relaxed problems, so their maximum cannot overestimate the full solution distance. Adding them can count one move twice. The tables are built on first use and cached.
 
-## 8. Libraries
+Greedy ranks by `misplaced_corners(s) + h(s)` and ignores path cost. It can return a longer solution or exhaust its node budget; an empty path for an unsolved input means the search did not succeed. A scramble is a random walk without adjacent same-face turns, so its length can exceed the shortest solution distance.
 
-- Python 3.12 (compatible with 3.10+)
-- `pygame` 2.6.1 (GUI and benchmark chart rendering)
-- Python Standard Library (`collections`, `heapq`, `time`, `csv`, `unittest`, `ctypes`, `functools`, `random`, `threading`, `concurrent.futures`, `os`, `math`)
+## Files and integration
 
----
+| File | Purpose | Owner |
+|---|---|---|
+| `src/cube.py` | State, move tables, `apply`, `inv`, `scramble`, `get_facelets` | Ahmed Mostafa |
+| `src/solvers/__init__.py` | Shared `SOLVERS` registry | Ahmed Mostafa |
+| `src/solvers/bfs.py`, `bidirectional.py` | Uninformed optimal search | Ahmed Mostafa |
+| `src/solvers/heuristics.py`, `ida_star.py` | Pattern databases and IDA* | Ahmed Mostafa |
+| `src/solvers/greedy.py` | Budgeted Greedy search | Ahmed Ali |
+| `src/game/features.py` | `MoveCounter`, `GameTimer`, `MoveHistory`, `Leaderboard` | Ahmed Ali |
+| `src/gui/main.py` | Rendering, controls, game session and background solver worker | Andrew |
+| `src/benchmark.py` | Seeded scrambles, solver measurements, CSV and charts | Ahmed Ali |
+| `tests/test_cube.py` | Cube, solver, game and GUI tests | Ahmed Ali |
+| `data/` | Saved leaderboard and benchmark measurements | Ahmed Ali |
 
-## 9. Input / Output Samples
+Every solver accepts `state` and returns `(moves_list, nodes_expanded)`. The GUI and benchmark select the same solver functions through `SOLVERS`; both replay moves through `cube.apply`.
 
-For the one-move scramble `R`, each optimal solver (`BFS`, `Bidirectional BFS`, `IDA*`) returns `["R'"]` with solution length 1. For the 5-move scramble `U2 F2 R2 F U2`, the three optimal solvers return a 5-move optimal path (`U2 F' R2 F2 U2`), while `Greedy` finds a valid 6-move path (`U2 F U2 R2 F2 R2`). See `docs/Final_Project_Report.pdf` and `data/benchmark_results.csv` for full measured comparisons across 180 seeded scrambles.
+The GUI currently uses its own `_MoveHistory`, `_PlayTimer` and `_LeaderboardStore` adapters. It does **not** import `game/features.py` directly. These adapters track player/AI moves and Pygame ticks while sharing the cube API and leaderboard file format with the reusable game classes. The test suite checks both implementations and their compatibility.
 
----
+Search runs in a background thread so the interface keeps responding. Reset and Stop discard a result; they do not interrupt a solver's CPU work. Playback applies moves at timed intervals and records them for Undo/Redo.
 
-## 10. Testing Results
+## Benchmark and tests
 
-The automated suite runs **90 unit tests with 0 skipped** (`python -m unittest discover -s tests`), covering move inverses and invariants, independent 3D sticker rotations, scramble replay, all 4 solver contracts, shallow optimal distances, pattern-database coverage and admissibility, IDA* agreement with Bidirectional BFS, Greedy suboptimality and node-limit behavior, game features (`MoveCounter`, `GameTimer`, `MoveHistory`, `Leaderboard`), and GUI rendering/input/async playback/Time-Attack behavior.
+`data/benchmark_results.csv` contains **660 runs** over **180 seeded scrambles**, with 20 scrambles at each length from 1 to 9 and `seed=2026`. BFS runs only at lengths 1-6 (120 runs); the other solvers each run 180 times. All 660 recorded solutions passed replay validation.
 
-In `data/benchmark_results.csv` (660 runs across 180 seeded scrambles at depths 1–9), all 660 runs solved the cube (`100%`). `BFS`, `Bidirectional BFS`, and `IDA*` achieved `100%` optimality on their tested depths, while `Greedy` achieved optimal length on `104/180` (`57.8%`) scrambles overall (`97/120` at depths 1–6 and `7/60` at depths 7–9). Note that node counts measure different operations across algorithms (queue pops for BFS/Greedy, expanded frontier nodes for Bidirectional BFS, and recursive visits for IDA*), and PDBs are pre-warmed before timing.
+| Algorithm | Runs | Optimal answers | Mean solve time (ms) | Median solve time (ms) |
+|---|---:|---:|---:|---:|
+| BFS | 120 | 120/120 | 868.90 | 37.48 |
+| Bidirectional BFS | 180 | 180/180 | 11.62 | 2.31 |
+| IDA* | 180 | 180/180 | 18.34 | 0.60 |
+| Greedy | 180 | 104/180 (57.8%) | 12.71 | 1.71 |
 
----
+The BFS row covers a smaller depth range, so these overall means are not a comparison on identical inputs. The final report also compares all four solvers on the common lengths 1-6. PDB construction is excluded from benchmark timing. Node counts represent queue pops for BFS/Greedy, expanded frontier nodes for Bidirectional BFS, and recursive visits for IDA*, so they count different operations.
 
-## 11. Team Workflow
+The suite contains **90 tests**, with no failures or skips in the configured environment. It checks move invariants, independent 3D sticker rotations, scramble replay, solver paths and optimality, PDB coverage, Greedy's cutoff, game features, and GUI input, rendering, background search, playback and Time-Attack rules.
 
-- `main` always contains working code; nobody pushes to it directly
-- Each member works on their own branch: `member1-algorithms`, `member2-gui`, `member3-features`
-- Merge into `main` with a Pull Request, reviewed by at least one other member
-- Weekly meeting to review progress
-- Internal deadline: 3-4 days before the official deadline
+## Documentation
 
----
+- [Final academic report](docs/Final_Project_Report.pdf)
+- [Full project and integration guide - Egyptian Arabic](docs/Full_Project_Master_Guide.pdf)
+- Ahmed Mostafa: [algorithms report](docs/Member1_Algorithms_Report.md) and [study guide](docs/Member1_Algorithms_Study_Guide.pdf)
+- Andrew: [GUI report](docs/Member2_GUI_Report.md) and [study guide](docs/Member2_GUI_Study_Guide.pdf)
+- Ahmed Ali: [features and benchmark report](docs/Member3_Features_Report.md) and [study guide](docs/Member3_Features_Study_Guide.pdf)
+- [Arabic README](README_AR.md)
 
-## 12. Academic Integrity
+The individual member study-guide PDFs preserve earlier development snapshots; the final report, full project guide and current member Markdown reports describe the integrated version with 90 tests.
 
-All code and documentation are written by the team. External libraries are listed in section 8. Each member's role is listed in section 5.
+## Libraries and academic integrity
+
+Pygame is the only third-party runtime dependency. The remaining code uses Python's standard library, including `collections`, `heapq`, `itertools`, `functools`, `threading`, `concurrent.futures`, `time`, `csv`, `pathlib`, `tempfile`, `random`, `math`, `ctypes`, `os` and `unittest`.
+
+The responsibility table identifies each member's contribution. The report distinguishes the established search algorithms and cube properties from our implementation choices and measured results. Benchmark claims refer to the saved dataset; they are not guarantees for every cube state or computer.

@@ -1,9 +1,6 @@
-"""
-solvers package  --  one place that lists ALL the solvers.
+"""Shared solver registry for the GUI and benchmark.
 
-The GUI dropdown and the benchmark both read this dictionary, so when you add
-or finish a solver you don't have to touch their code. Every solver here has
-the same shape:  solve(state) -> (list_of_moves, nodes_expanded)
+Each solver returns (list_of_moves, nodes_expanded) for a cube state.
 """
 from . import bfs, bidirectional, ida_star, greedy
 

@@ -28,6 +28,7 @@ def solve(state):
         current = frontier.popleft()
         nodes_expanded += 1
         if is_solved(current):
+            # Rebuild the solution from the parent links.
             moves = []
             while parents[current][0] is not None:
                 current, move = parents[current]

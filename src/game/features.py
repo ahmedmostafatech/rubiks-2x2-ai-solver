@@ -42,6 +42,7 @@ class GameTimer:
 
     def stop(self):
         if self._started_at is not None:
+            # Keep the elapsed time so the timer can resume later.
             self._total = self.elapsed()
             self._started_at = None
 
@@ -66,6 +67,7 @@ class MoveHistory:
         if move not in MOVE_NAMES:
             raise ValueError(f"Unknown cube move: {move!r}")
         self.moves.append(move)
+        # A new turn clears the old redo path.
         self._undone.clear()
 
     def undo(self):

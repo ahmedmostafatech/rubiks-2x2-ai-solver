@@ -56,4 +56,5 @@ def solve(state):
             return list(path), nodes_expanded
         if min_next_bound == inf:
             raise ValueError("State cannot reach SOLVED using the cube move set")
+        # Use the smallest rejected score as the next search limit.
         bound = min_next_bound
