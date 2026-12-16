@@ -118,5 +118,6 @@ def h(state):
     orientation_index = _orientation_index(co[:6])
     permutation = tuple(_PIECE_TO_DIGIT[cp[slot]] for slot in _MOVABLE_SLOTS)
     permutation_index = _permutation_index(permutation)
+    # Adding the estimates could count the same move twice.
     return max(orientation_distances[orientation_index],
                permutation_distances[permutation_index])

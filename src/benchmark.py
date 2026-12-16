@@ -56,7 +56,7 @@ def _measure(depth, scramble_id, state):
             "nodes_expanded": nodes, "time_ms": elapsed / 1_000_000,
         }
 
-    # Optimality is a property of this answer, including for Greedy.
+    # Compare each answer with the shortest solution from Bidirectional BFS.
     shortest = results[REFERENCE]["solution_length"]
     for name, row in results.items():
         length = row["solution_length"]

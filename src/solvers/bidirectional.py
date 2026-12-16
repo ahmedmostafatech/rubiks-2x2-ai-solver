@@ -45,6 +45,7 @@ def solve(state):
                 if neighbor in other_visited:
                     forward_path = forward_visited[neighbor]
                     backward_path = backward_visited[neighbor]
+                    # Reverse the goal-side path so it leads to the solved cube.
                     moves = forward_path + [inv(m) for m in reversed(backward_path)]
                     check = state
                     for step in moves:

@@ -16,9 +16,8 @@ import random
 
 SOLVED = (tuple(range(8)), (0,) * 8)
 
-# Retained for compatibility with callers of the original scaffold.
+# Legacy examples kept for older callers.
 _FAKE_SCRAMBLED = ((1, 0, 2, 3, 4, 5, 6, 7), (1, 2, 0, 0, 0, 0, 0, 0))
-# The unfinished solvers still import this demonstration sequence.
 FAKE_SOLUTION = ["R", "U", "R'", "U'"]
 
 MOVE_NAMES = ["U", "U2", "U'", "R", "R2", "R'", "F", "F2", "F'"]

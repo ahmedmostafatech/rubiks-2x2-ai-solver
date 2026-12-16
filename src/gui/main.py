@@ -1,4 +1,4 @@
-"""Member 2's Pygame cube studio: 2D-net and isometric cube play.
+"""Pygame interface with 2D-net and isometric cube views.
 
 U/R/F turn clockwise, Shift reverses a turn, and 1/2/3 (or Alt+U/R/F)
 make half turns. Ctrl+Z/Ctrl+Y undo/redo; Space scrambles; Esc resets.
@@ -326,6 +326,7 @@ def _start_search(solver_name, state):
             if (not isinstance(moves, (list, tuple)) or
                     not isinstance(nodes, int) or isinstance(nodes, bool) or nodes < 0):
                 raise ValueError("Invalid solver result")
+            # Check the returned moves before using the solution.
             check = state
             for move in moves:
                 if not isinstance(move, str) or move not in MOVE_NAMES:
@@ -609,6 +610,7 @@ class _GuiSession:
         self._check_deadline(now)
         if self._job is not None and self._job.future.done():
             job, self._job = self._job, None
+            # Ignore old results if the cube changed or the search was dismissed.
             if not job.discarded and self.state == job.state:
                 try:
                     self.result = job.future.result()
@@ -717,6 +719,7 @@ def draw_cube(screen, state, origin=(120, 80), sticker_size=STICKER_SIZE,
     facelets = get_facelets(state)
     face_size = 2 * sticker_size + GAP
     face_pitch = face_size + 26
+    # These three stickers mark the fixed DBL corner.
     anchor_stickers = {("D", 2), ("B", 3), ("L", 2)}
     for face_index, face in enumerate(FACE_ORDER):
         col0, row0 = FACE_POSITION[face]
@@ -1176,6 +1179,7 @@ def main():
         pygame.display.set_caption("Pocket Cube | 2x2 AI Solver")
         clock = pygame.time.Clock()
         running = True
+        # Handle input, update the game, then draw the next frame.
         while running:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
